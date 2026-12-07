@@ -89,6 +89,7 @@ impl From<Psi> for p::Pressure {
             full_avg60: psi.full.avg60,
             full_avg300: psi.full.avg300,
             estimated: false,
+            trimmable_avg10: None,
         }
     }
 }

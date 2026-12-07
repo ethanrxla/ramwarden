@@ -35,6 +35,14 @@
 //! Between `release_below` and `reclaim_at` the ladder holds: it neither acts nor
 //! undoes. Without that band a machine hovering at the threshold would suspend
 //! and resume the same application every tick.
+//!
+//! # The trimming rungs read trimmable pressure
+//!
+//! Reclaim and page-out trim working sets, which relieves scarcity and
+//! faulting but not commit charge. They are chosen from
+//! [`Pressure::trimmable`], never from pressure they cannot lower, and
+//! [`crate::trim_guard`] backs them off when they are not working, cools down
+//! each target, and keeps them off the app in the foreground.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -50,6 +58,7 @@ use crate::rank::ReuseRanker;
 use crate::signals::{Signals, Verdict};
 use crate::structures::{CircularList, LinkedQueue, LinkedStack};
 use crate::tidy::{self, Tidy};
+use crate::trim_guard::{self, Backoff, Cooldown};
 
 /// How much of a scope's reclaimable memory to ask for at the first rung.
 ///
@@ -152,16 +161,28 @@ pub fn rung_for(cfg: &config::Ladder, psi: &Pressure, available_bytes: u64) -> R
     if some >= cfg.tabs_at {
         return Rung::Tabs;
     }
-    if some >= cfg.pageout_at {
-        return Rung::PageOut;
+    // Below the tab rung only trimming is on offer, so only pressure trimming
+    // can lower may choose it. Pressure it cannot lower (commit charge, on the
+    // Windows estimate) would hold the rung up for ever.
+    let trimmable = psi.trimmable();
+    if let Some(rung) = trimming_rung(cfg, trimmable) {
+        return rung;
     }
-    if some >= cfg.reclaim_at {
-        return Rung::Reclaim;
-    }
-    if some <= cfg.release_below {
+    if trimmable <= cfg.release_below {
         return Rung::Release;
     }
     Rung::Hold
+}
+
+/// The trimming rung, if any, that trimmable pressure `p` calls for.
+fn trimming_rung(cfg: &config::Ladder, p: f64) -> Option<Rung> {
+    if p >= cfg.pageout_at {
+        Some(Rung::PageOut)
+    } else if p >= cfg.reclaim_at {
+        Some(Rung::Reclaim)
+    } else {
+        None
+    }
 }
 
 /// Closing browser tabs needs the daemon's WebSocket connections, which the
@@ -265,6 +286,10 @@ pub struct Ladder {
     /// platform cannot run refuses every tick with the same reason; that is
     /// recorded once, and again only after the action does something else.
     logged_refusals: HashMap<&'static str, String>,
+    /// Stops the trimming rungs while they are not lowering pressure.
+    trim_backoff: Backoff,
+    /// Per-target cooldown for reclaim and page-out.
+    trim_cooldown: Cooldown,
 }
 
 impl Ladder {
@@ -281,6 +306,8 @@ impl Ladder {
             tidy: None,
             ranker: None,
             logged_refusals: HashMap::new(),
+            trim_backoff: Backoff::default(),
+            trim_cooldown: Cooldown::default(),
         }
     }
 
@@ -578,6 +605,12 @@ impl Ladder {
 
     /// Run one tick.
     pub fn step(&mut self, w: &mut World<'_>) -> Report {
+        self.step_at(w, Instant::now())
+    }
+
+    /// Run one tick as of `now`. [`Ladder::step`] with the clock passed in, so
+    /// a test can drive minutes of simulated pressure without sleeping.
+    pub fn step_at(&mut self, w: &mut World<'_>, now: Instant) -> Report {
         let rung = rung_for(&self.cfg, &w.psi, w.available_bytes);
         let mut report = Report {
             rung: Some(rung),
@@ -606,16 +639,18 @@ impl Ladder {
 
         // Tidy first, at every rung: it waits on quiet, not on pressure.
         if let Some(t) = self.tidy.as_mut() {
-            for step in t.step(w.det, &self.act, self.ranker.as_deref(), Instant::now()) {
+            for step in t.step(w.det, &self.act, self.ranker.as_deref(), now) {
                 report.total_freed += step.2.bytes_freed;
                 report.steps.push(step);
             }
         }
 
+        self.trim_cooldown.prune(now);
         match rung {
             Rung::Release => {
                 self.pending_kill = None;
                 self.kill_queue.clear();
+                self.trim_backoff.reset();
                 self.release(w, &mut report);
                 self.log(&report, w, rung);
                 return report;
@@ -623,19 +658,30 @@ impl Ladder {
             Rung::Hold => {
                 self.pending_kill = None;
                 self.kill_queue.clear();
+                self.trim_backoff.reset();
                 self.log(&report, w, rung);
                 return report;
             }
             _ => {}
         }
 
-        // Cumulative: every rung at or below the target runs.
-        if rung >= Rung::Reclaim {
-            self.do_reclaim(w, &mut report);
-        }
-        if rung >= Rung::PageOut {
-            self.do_page_out(w, &mut report);
-            self.do_soft_cap(w, &mut report);
+        // Cumulative: every rung at or below the target runs — the trimming
+        // rungs as far as trimmable pressure reaches, and only while trimming
+        // is bringing it down.
+        let trimmable = w.psi.trimmable();
+        match trimming_rung(&self.cfg, trimmable) {
+            None => self.trim_backoff.reset(),
+            Some(_) if !self.trim_backoff.allows(now) => {
+                report.steps.push(("reclaim", String::new(), Outcome::refused(trim_guard::BACKING_OFF)));
+            }
+            Some(trim) => {
+                self.do_reclaim(w, &mut report, trim, now);
+                if trim >= Rung::PageOut {
+                    self.do_page_out(w, &mut report, trim, now);
+                    self.do_soft_cap(w, &mut report);
+                }
+                self.trim_backoff.ran(now, trimmable);
+            }
         }
         if rung >= Rung::Tabs {
             self.do_tabs(w, &mut report);
@@ -681,6 +727,13 @@ impl Ladder {
                 continue;
             }
 
+            // The app the user is looking at, or any of its renderers and
+            // helpers, is never trimmed: every page taken is a hard fault
+            // they wait on.
+            if pids.iter().any(|pid| w.det.in_focused_app(*pid)) {
+                continue;
+            }
+
             let mut protected = false;
             let mut any_idle = false;
             for pid in &pids {
@@ -708,7 +761,7 @@ impl Ladder {
         out
     }
 
-    fn do_reclaim(&mut self, w: &World<'_>, report: &mut Report) {
+    fn do_reclaim(&mut self, w: &World<'_>, report: &mut Report, rung: Rung, now: Instant) {
         // A missing capability is reported on every tick, so the live report
         // always says why; `log` writes it to history only once per change.
         let Some(groups) = w.groups else {
@@ -716,9 +769,14 @@ impl Ladder {
             return;
         };
 
-        for (group, ask) in self.reclaim_targets(w, groups).into_iter().take(4) {
+        let targets = self.reclaim_targets(w, groups).into_iter().filter(|(group, _)| {
+            self.trim_cooldown.allows(&format!("group:{}", group.label()), rung, now)
+        });
+        let targets: Vec<_> = targets.take(4).collect();
+        for (group, ask) in targets {
             let label = group.label();
             let outcome = self.act.reclaim_scope(group.as_ref(), ask);
+            self.trim_cooldown.record(format!("group:{label}"), rung, now);
             report.total_freed += outcome.bytes_freed;
             report.steps.push(("reclaim", label, outcome));
         }
@@ -734,7 +792,7 @@ impl Ladder {
     /// successive ticks work round every idle process instead of re-paging the
     /// same largest three. Without a page-out route every call is refused and
     /// the rung contributes nothing, which is a normal configuration.
-    fn do_page_out(&mut self, w: &World<'_>, report: &mut Report) {
+    fn do_page_out(&mut self, w: &World<'_>, report: &mut Report, rung: Rung, now: Instant) {
         if !self.act.can_page_out() {
             let route = self.act.page_out_route();
             report.steps.push((
@@ -750,6 +808,9 @@ impl Ladder {
             .snapshot()
             .values()
             .filter(|s| s.verdict == Verdict::Idle && s.pss >= SCOPE_FLOOR)
+            // Never the foreground app's tree; never a process cooling down.
+            .filter(|s| !w.det.in_focused_app(s.pid))
+            .filter(|s| self.trim_cooldown.allows(&format!("pid:{}", s.pid), rung, now))
             .map(|s| (s.pid, s.name.clone(), s.pss))
             .collect();
         idle.sort_by_key(|(_, _, pss)| std::cmp::Reverse(*pss));
@@ -772,6 +833,7 @@ impl Ladder {
                 continue;
             };
             let outcome = self.act.page_out(pid, COLD_RATIO, COLD_VMA_FLOOR);
+            self.trim_cooldown.record(format!("pid:{pid}"), rung, now);
             report.total_freed += outcome.bytes_freed;
             report.steps.push(("pageout", format!("{name} (pid {pid})"), outcome));
         }
@@ -1147,6 +1209,29 @@ mod rung_tests {
         assert_eq!(rung_for(&c, &psi(10.0, 0.0), PLENTY), Rung::Hold);
         assert_eq!(rung_for(&c, &psi(25.0, 0.0), PLENTY), Rung::Reclaim);
         assert_eq!(rung_for(&c, &psi(55.0, 0.0), PLENTY), Rung::Suspend);
+    }
+
+    /// The 2026-12-06 page-out loop: the Windows estimate read 5.6 from commit
+    /// charge alone, with 13 GB of RAM free. Trimming cannot lower commit, so
+    /// the trimming rungs must not fire on it — they would fire forever.
+    #[test]
+    fn commit_only_pressure_does_not_select_the_trimming_rungs() {
+        let c = cfg();
+        let est = |some: f64, trimmable: f64| Pressure {
+            some_avg10: some,
+            trimmable_avg10: Some(trimmable),
+            estimated: true,
+            ..Default::default()
+        };
+        let r = rung_for(&c, &est(5.6, 0.0), PLENTY);
+        assert!(matches!(r, Rung::Hold | Rung::Release), "commit alone picked {r:?}");
+        // Partly trimmable: the trimming rung follows the trimmable part.
+        assert_eq!(rung_for(&c, &est(5.6, 3.0), PLENTY), Rung::Reclaim);
+        assert_eq!(rung_for(&c, &est(5.6, 5.6), PLENTY), Rung::PageOut);
+        // The rungs that do free commit keep their thresholds on `some`.
+        assert_eq!(rung_for(&c, &est(12.0, 0.0), PLENTY), Rung::Tabs);
+        // A source that does not separate the two (Linux PSI) is unchanged.
+        assert_eq!(rung_for(&c, &psi(5.6, 0.0), PLENTY), Rung::PageOut);
     }
 
     #[test]

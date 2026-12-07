@@ -150,6 +150,7 @@ impl Estimator {
             full_avg60: full(self.full[1]),
             full_avg300: full(self.full[2]),
             estimated: true,
+            trimmable_avg10: None,
         };
         self.latest
     }

@@ -66,6 +66,16 @@ The other parts of the reading:
   8% to 5%.
 - **Averaging.** Both values are averaged exponentially over 10, 60 and 300
   seconds, starting from the first reading.
+- **Trimmable.** `trimmable_avg10` is the scarcity and faulting terms alone,
+  averaged over 10 s. Commit is left out: trimming a working set moves pages
+  to the compression store or the page file, where they stay committed, so
+  reclaim and page-out cannot lower it. The ladder picks its trimming rungs
+  from this figure, not from `some` (see Ladder below). Commit still counts
+  toward `some`, and so toward the tab, suspend and kill rungs, which do free
+  commit.
+- **Commit diagnostic.** While the commit term is 2 or more, the daemon log
+  names the five processes with the largest private commit, at most once
+  every 10 minutes. That is where commit is going; trimming would not help.
 - **Wakeup.** The low-memory resource notification
   (`CreateMemoryResourceNotification`) wakes the monitor. The notification is
   level-triggered, so wakeups are spaced at least 1 s apart. Without it, the
@@ -137,6 +147,27 @@ The ladder keeps the Linux thresholds, hysteresis and cumulative escalation:
 | tabs | Unchanged: the extension plus `tabpolicy` |
 | suspend | `NtSuspendProcess` on idle **watchlisted** apps |
 | kill | `WM_CLOSE`, the grace countdown, then `TerminateProcess` |
+
+**Guards on the trimming rungs** (reclaim and page-out). These exist because
+of the 2026-12-06 loop: with 13 GB of RAM available, commit at 92% held `some`
+at about 5.6, and the ladder trimmed Brave, ChatGPT, Kiro and VS Code every
+1–4 seconds for hours. Trimming could not lower commit, so the trigger never
+cleared, and the browser hung on hard faults. The policy lives in
+`ramwarden-core::trim_guard`, the same on every OS.
+- **Trimmable pressure only.** The trimming rungs are chosen from
+  `Pressure::trimmable()`: the trimmable part of the estimate on Windows, all
+  of PSI `some` on Linux.
+- **Effectiveness back-off.** After trimming for one 10 s window, if trimmable
+  pressure has not fallen by at least 10%, the trimming rungs stop for 30 s,
+  then 60 s, 120 s and so on, capped at 10 minutes. A drop of 10% or pressure
+  leaving the trimming band resets the back-off. Ten minutes of pressure
+  that trimming cannot move allows at most 15 trimming ticks, against 600
+  before.
+- **Per-target cooldown.** A group or process that was trimmed is not trimmed
+  again for 5 minutes, unless the trimming rung has risen since (reclaim to
+  page-out).
+- **Never the foreground.** The focused process and its descendants are never
+  paged out, and a group containing any of them is never reclaimed or capped.
 
 Only processes RamWarden suspended are resumed. A process suspended by a
 debugger or by the user is never in the registry.
