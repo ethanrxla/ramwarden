@@ -25,6 +25,7 @@ pub mod storage;
 pub mod structures;
 pub mod tabpace;
 pub mod tidy;
+pub mod trim_guard;
 pub mod wardens;
 pub mod workspaces;
 
