@@ -153,7 +153,10 @@ of the 2026-12-06 loop: with 13 GB of RAM available, commit at 92% held `some`
 at about 5.6, and the ladder trimmed Brave, ChatGPT, Kiro and VS Code every
 1–4 seconds for hours. Trimming could not lower commit, so the trigger never
 cleared, and the browser hung on hard faults. The policy lives in
-`ramwarden-core::trim_guard`, the same on every OS.
+`ramwarden-core::trim_guard`, the same on every OS. On Linux, where all of
+PSI `some` is trimmable, rung selection is unchanged, but the back-off,
+cooldown and foreground rules below apply there too: a reclaim that does not
+lower PSI by 10% within 10 s pauses before it repeats.
 - **Trimmable pressure only.** The trimming rungs are chosen from
   `Pressure::trimmable()`: the trimmable part of the estimate on Windows, all
   of PSI `some` on Linux.
@@ -162,7 +165,10 @@ cleared, and the browser hung on hard faults. The policy lives in
   then 60 s, 120 s and so on, capped at 10 minutes. A drop of 10% or pressure
   leaving the trimming band resets the back-off. Ten minutes of pressure
   that trimming cannot move allows at most 15 trimming ticks, against 600
-  before.
+  before. Rising pressure lifts a pause: if the ladder climbs past the rung it
+  was on when the pause began (reclaim to page-out, or into tabs and above),
+  trimming resumes at once, so the cheap rungs always run before tabs,
+  suspend or kill.
 - **Per-target cooldown.** A group or process that was trimmed is not trimmed
   again for 5 minutes, unless the trimming rung has risen since (reclaim to
   page-out).

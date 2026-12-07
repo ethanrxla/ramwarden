@@ -362,3 +362,50 @@ fn the_foreground_app_is_never_reclaimed_or_paged_out() {
     assert!(!w.log.iter().any(|e| e.contains("brave")), "{:?}", w.log);
     assert_eq!(fake::count(&w, "reclaim Discord#20"), 1, "the rung itself still ran: {:?}", w.log);
 }
+
+/// A back-off pause must not outlast rising pressure: once trimming has paused
+/// at the reclaim rung, climbing to page-out — or to tabs and above, where the
+/// ladder would otherwise skip straight to closing tabs and freezing apps —
+/// lifts it. Cheap rungs always run before costly ones.
+#[test]
+fn rising_pressure_lifts_the_back_off() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    // Flat at the reclaim rung for a window: the back-off arms.
+    for s in 0..=10 {
+        step_at(&mut l, &p, &det, estimate(3.0, 3.0), t0 + Duration::from_secs(s));
+    }
+    let paused = step_at(&mut l, &p, &det, estimate(3.0, 3.0), t0 + Duration::from_secs(11));
+    assert!(
+        paused.steps.iter().any(|(_, _, o)| o.notes.iter().any(|n| n.contains("backing off"))),
+        "the back-off should be armed: {:?}",
+        paused.steps
+    );
+
+    // Worse: the page-out rung. Page-out must run now, not after the pause.
+    let before = trims(&shared.lock().unwrap());
+    let r = step_at(&mut l, &p, &det, estimate(6.0, 6.0), t0 + Duration::from_secs(12));
+    assert!(!r.steps.iter().any(|(_, _, o)| o.notes.iter().any(|n| n.contains("backing off"))), "{:?}", r.steps);
+    assert!(trims(&shared.lock().unwrap()) > before, "{:?}", shared.lock().unwrap().log);
+}
+
+/// The same holds where `some` is real PSI (Linux): the guards are shared
+/// policy, so rising to the tab rung lifts a pause armed lower down.
+#[test]
+fn rising_to_the_tab_rung_lifts_the_back_off_on_real_psi() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    let psi = |some: f64| Pressure { some_avg10: some, ..Default::default() };
+    for s in 0..=10 {
+        step_at(&mut l, &p, &det, psi(6.0), t0 + Duration::from_secs(s));
+    }
+    let r = step_at(&mut l, &p, &det, psi(12.0), t0 + Duration::from_secs(11));
+    assert!(!r.steps.iter().any(|(_, _, o)| o.notes.iter().any(|n| n.contains("backing off"))), "{:?}", r.steps);
+    assert!(r.steps.iter().any(|(a, _, _)| *a == "soft_cap"), "page-out's soft cap runs before tabs: {:?}", r.steps);
+}

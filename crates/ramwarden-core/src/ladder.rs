@@ -671,7 +671,7 @@ impl Ladder {
         let trimmable = w.psi.trimmable();
         match trimming_rung(&self.cfg, trimmable) {
             None => self.trim_backoff.reset(),
-            Some(_) if !self.trim_backoff.allows(now) => {
+            Some(_) if !self.trim_backoff.allows(now, rung) => {
                 report.steps.push(("reclaim", String::new(), Outcome::refused(trim_guard::BACKING_OFF)));
             }
             Some(trim) => {
@@ -680,7 +680,7 @@ impl Ladder {
                     self.do_page_out(w, &mut report, trim, now);
                     self.do_soft_cap(w, &mut report);
                 }
-                self.trim_backoff.ran(now, trimmable);
+                self.trim_backoff.ran(now, trimmable, rung);
             }
         }
         if rung >= Rung::Tabs {

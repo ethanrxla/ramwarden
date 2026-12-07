@@ -16,7 +16,9 @@
 //! guards are the second line, for any pressure trimming fails to move:
 //!
 //! * [`Backoff`] — if a 10-second window of trimming has not brought pressure
-//!   down, stop trimming for a while, doubling each time it fails again.
+//!   down, stop trimming for a while, doubling each time it fails again. Rising
+//!   pressure lifts the pause: the ladder must never reach tabs or suspend
+//!   while the cheaper trimming rungs sit out a timer.
 //! * [`Cooldown`] — never trim the same target twice within five minutes
 //!   unless the trimming rung has risen. Tidy already trims once per quiet
 //!   period; this gives the ladder the same restraint.
@@ -53,24 +55,36 @@ pub struct Backoff {
     baseline: Option<(Instant, f64)>,
     delay: Duration,
     until: Option<Instant>,
+    /// The ladder rung in force when the pause began.
+    armed_at: Option<Rung>,
 }
 
 impl Backoff {
-    /// Whether the trimming rungs may run at `now`.
-    pub fn allows(&self, now: Instant) -> bool {
+    /// Whether the trimming rungs may run at `now`, with the ladder at `rung`.
+    ///
+    /// A pause holds only while pressure stays where it was when the pause
+    /// began. If the ladder has climbed since — reclaim to page-out, or into
+    /// tabs and above — the pause is lifted and a fresh window starts, so the
+    /// cheap rungs always run before the costly ones.
+    pub fn allows(&mut self, now: Instant, rung: Rung) -> bool {
+        if self.armed_at.is_some_and(|armed| rung > armed) {
+            self.reset();
+        }
         self.until.is_none_or(|until| now >= until)
     }
 
     /// Record that the trimming rungs ran at `now`, with trimmable pressure
-    /// `pressure`. Once a full window has passed since the baseline, judge it:
-    /// a meaningful fall clears the back-off, anything else extends it.
-    pub fn ran(&mut self, now: Instant, pressure: f64) {
+    /// `pressure` and the ladder at `rung`. Once a full window has passed since
+    /// the baseline, judge it: a meaningful fall clears the back-off, anything
+    /// else extends it.
+    pub fn ran(&mut self, now: Instant, pressure: f64, rung: Rung) {
         match self.baseline {
             None => self.baseline = Some((now, pressure)),
             Some((at, before)) if now.saturating_duration_since(at) >= EFFECT_WINDOW => {
                 if pressure <= before * (1.0 - MEANINGFUL_DROP) {
                     self.delay = Duration::ZERO;
                     self.until = None;
+                    self.armed_at = None;
                 } else {
                     self.delay = if self.delay.is_zero() {
                         FIRST_BACKOFF
@@ -78,6 +92,7 @@ impl Backoff {
                         (self.delay * 2).min(MAX_BACKOFF)
                     };
                     self.until = Some(now + self.delay);
+                    self.armed_at = Some(rung);
                 }
                 self.baseline = Some((now, pressure));
             }
@@ -114,7 +129,8 @@ impl Cooldown {
 
     /// Forget targets whose cooldown is over, so the map stays small.
     pub fn prune(&mut self, now: Instant) {
-        self.last.retain(|_, (at, _)| now.saturating_duration_since(*at) < COOLDOWN);
+        self.last
+            .retain(|_, (at, _)| now.saturating_duration_since(*at) < COOLDOWN);
     }
 }
 
@@ -132,8 +148,8 @@ mod tests {
         let t0 = Instant::now();
         for k in 0..60u64 {
             let now = t0 + s(k);
-            assert!(b.allows(now), "tick {k}");
-            b.ran(now, 9.0 * 0.98f64.powi(k as i32));
+            assert!(b.allows(now, Rung::Reclaim), "tick {k}");
+            b.ran(now, 9.0 * 0.98f64.powi(k as i32), Rung::Reclaim);
         }
     }
 
@@ -141,13 +157,13 @@ mod tests {
     fn the_pause_doubles_and_is_capped() {
         let mut b = Backoff::default();
         let t0 = Instant::now();
-        b.ran(t0, 6.0);
+        b.ran(t0, 6.0, Rung::PageOut);
         let mut now = t0 + EFFECT_WINDOW;
         let mut expected = FIRST_BACKOFF;
         for _ in 0..8 {
-            b.ran(now, 6.0);
-            assert!(!b.allows(now + expected - s(1)));
-            assert!(b.allows(now + expected));
+            b.ran(now, 6.0, Rung::PageOut);
+            assert!(!b.allows(now + expected - s(1), Rung::PageOut));
+            assert!(b.allows(now + expected, Rung::PageOut));
             now += expected;
             expected = (expected * 2).min(MAX_BACKOFF);
         }
@@ -158,11 +174,24 @@ mod tests {
     fn a_reset_clears_the_back_off() {
         let mut b = Backoff::default();
         let t0 = Instant::now();
-        b.ran(t0, 6.0);
-        b.ran(t0 + EFFECT_WINDOW, 6.0);
-        assert!(!b.allows(t0 + EFFECT_WINDOW + s(1)));
+        b.ran(t0, 6.0, Rung::Reclaim);
+        b.ran(t0 + EFFECT_WINDOW, 6.0, Rung::Reclaim);
+        assert!(!b.allows(t0 + EFFECT_WINDOW + s(1), Rung::Reclaim));
         b.reset();
-        assert!(b.allows(t0 + EFFECT_WINDOW + s(1)));
+        assert!(b.allows(t0 + EFFECT_WINDOW + s(1), Rung::Reclaim));
+    }
+
+    #[test]
+    fn a_higher_rung_lifts_the_pause() {
+        let mut b = Backoff::default();
+        let t0 = Instant::now();
+        b.ran(t0, 3.0, Rung::Reclaim);
+        b.ran(t0 + EFFECT_WINDOW, 3.0, Rung::Reclaim);
+        let paused = t0 + EFFECT_WINDOW + s(1);
+        assert!(!b.allows(paused, Rung::Reclaim));
+        assert!(b.allows(paused, Rung::PageOut));
+        // Lifted means a fresh start, not a one-tick exception.
+        assert!(b.allows(paused, Rung::Reclaim));
     }
 
     #[test]
