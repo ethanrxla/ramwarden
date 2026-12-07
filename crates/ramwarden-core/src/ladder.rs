@@ -1954,32 +1954,33 @@ mod tests {
         let det = f.detector(true);
         let mut l = ladder(cfg(), &f.root);
         let mut w = world(&f, &h, &det, 6.0, 0.0, &[]);
+        let now = Instant::now();
         w.groups = None;
         let mut first = Report::default();
-        l.do_reclaim(&w, &mut first);
+        l.do_reclaim(&w, &mut first, Rung::Reclaim, now);
         assert_eq!(first.steps.len(), 1);
         // The live report says why on every tick (history logs it once, see
         // 50c6675), and each repeat is a refusal, never a claimed reclaim.
         for _ in 0..100 {
             let mut repeated = Report::default();
-            l.do_reclaim(&w, &mut repeated);
+            l.do_reclaim(&w, &mut repeated, Rung::Reclaim, now);
             assert_eq!(repeated.steps.len(), 1);
             assert!(repeated.steps[0].2.did_nothing());
         }
         // Capability discovery can recover; do not permanently disable a rung.
         w.groups = Some(&h);
-        l.do_reclaim(&w, &mut Report::default());
+        l.do_reclaim(&w, &mut Report::default(), Rung::Reclaim, now);
         w.groups = None;
         let mut missing_again = Report::default();
-        l.do_reclaim(&w, &mut missing_again);
+        l.do_reclaim(&w, &mut missing_again, Rung::Reclaim, now);
         assert_eq!(missing_again.steps.len(), 1);
         if !l.act.can_page_out() {
             let mut first = Report::default();
-            l.do_page_out(&w, &mut first);
+            l.do_page_out(&w, &mut first, Rung::PageOut, now);
             assert_eq!(first.steps.len(), 1);
             for _ in 0..100 {
                 let mut repeated = Report::default();
-                l.do_page_out(&w, &mut repeated);
+                l.do_page_out(&w, &mut repeated, Rung::PageOut, now);
                 assert_eq!(repeated.steps.len(), 1);
                 assert!(repeated.steps[0].2.did_nothing());
             }
