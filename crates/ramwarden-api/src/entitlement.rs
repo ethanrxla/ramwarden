@@ -76,7 +76,7 @@ impl Claims {
             issued_at: now,
             tier: a.tier.map_or(NONE, |t| t.as_str()).into(),
             status: a.status(now).map_or(NONE, |s| s.as_str()).into(),
-            wardens: a.wardens(),
+            wardens: a.wardens(now),
         }
     }
 

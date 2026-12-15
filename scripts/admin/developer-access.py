@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Operator-only complimentary plan testing; no public route or wallet contract.
+"""Operator-only developer access; no public route or wallet contract.
+Developer access never expires: the account keeps --plan until this script
+sets it again (use --plan lite to revoke).
 Requires MONGODB_URI, MONGODB_DATABASE and RAMWARDEN_DEVELOPER_ACCOUNT_ID.
 The account allowlist belongs in private operator configuration, never the UI.
 """
@@ -24,11 +26,11 @@ def apply(session):
     assert account, 'Account not found'
     assert not account.get('billing'), 'Do not overwrite a real subscription'
     assert not db.payments.find_one({'account_id': args.account_id, 'status': 'pending'}, session=session), 'Resolve pending checkout first'
-    active = (account.get('paid_until') or 0) > now
+    active = account.get('developer_access') or (account.get('paid_until') or 0) > now
     current = {'ram':'plus', 'pro':'pro'}.get(account.get('tier'), 'lite') if active else 'lite'
     assert current == args.expected_plan, 'Account plan changed; review before retrying'
-    fields = dict(developer_access=True, tier={'lite':None,'plus':'ram','pro':'pro'}[args.plan],
-                  paid_until=now+30*86400 if args.plan != 'lite' else None,
+    fields = dict(developer_access=args.plan != 'lite', tier={'lite':None,'plus':'ram','pro':'pro'}[args.plan],
+                  paid_until=None,
                   interval=None, trial_ends_at=None, cancelled=False)
     db.developer_access_audit.insert_one(dict(account_id=args.account_id, at=now, reason=args.reason,
         previous={k:account.get(k) for k in fields}, granted=fields), session=session)
@@ -36,4 +38,4 @@ def apply(session):
     assert result.matched_count == 1
 with db.client.start_session() as session:
     session.with_transaction(apply)
-print(f'Developer {args.plan} access set for 30 days. No payment created. Audit retained.')
+print(f'Developer {args.plan} access set with no expiry. No payment created. Audit retained.')

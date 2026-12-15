@@ -412,7 +412,7 @@ async fn payment(
         .map_err(storage)?
         .filter(|p| p.account_id == a.id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "No such payment on this account."))?;
-    let until = a.served_until();
+    let until = a.served_until(now);
     Ok(Json(json!({
         "id": p.id,
         "plan": p.plan,
