@@ -5,6 +5,7 @@
 //! every OS — including Windows, where there is no `/proc` to synthesise.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ramwarden_core::actuator::Actuator;
 use ramwarden_core::config;
@@ -230,4 +231,181 @@ fn a_rung_the_platform_cannot_run_is_logged_once_not_every_tick() {
     let rows = l.history().unwrap().recent_actions(100).unwrap();
     let reclaims = rows.iter().filter(|r| r.action == "reclaim").count();
     assert_eq!(reclaims, 1, "{rows:?}");
+}
+
+// ── The 2026-12-06 page-out loop ────────────────────────────────────────────
+//
+// The ladder paged out and reclaimed Brave, ChatGPT, Kiro and VS Code every
+// 1–4 seconds for hours, because commit charge (which trimming cannot lower)
+// held the Windows estimate at the page-out rung. These drive it by the clock.
+
+fn estimate(some: f64, trimmable: f64) -> Pressure {
+    Pressure {
+        some_avg10: some,
+        trimmable_avg10: Some(trimmable),
+        estimated: true,
+        ..Default::default()
+    }
+}
+
+fn step_at(l: &mut Ladder, p: &Platform, det: &Detector, psi: Pressure, now: Instant) -> ramwarden_core::ladder::Report {
+    let mut w = World {
+        det,
+        groups: p.ready_groups(),
+        psi,
+        available_bytes: 8_000 * MB,
+        watchlist: &[],
+        goal: String::new(),
+        tabs: None,
+        judge: None,
+    };
+    l.step_at(&mut w, now)
+}
+
+fn trims(w: &fake::World) -> usize {
+    fake::count(w, "reclaim ") + fake::count(w, "pageout ")
+}
+
+#[test]
+fn commit_only_pressure_trims_nothing_however_long_it_lasts() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    for s in 0..600 {
+        step_at(&mut l, &p, &det, estimate(5.6, 0.0), t0 + Duration::from_secs(s));
+    }
+    let w = shared.lock().unwrap();
+    assert_eq!(trims(&w), 0, "{:?}", w.log);
+}
+
+/// The trimming rungs back off when acting does not bring pressure down.
+///
+/// One tick a second for ten simulated minutes, at pressure trimming cannot
+/// move. Allowed: the first ten seconds (one avg10 time constant — the least
+/// time in which an effect could show), then one retry after each of 30 s,
+/// 60 s, 120 s and 240 s. That is 11 + 4 = 15 ticks that may trim, against 600
+/// before the fix.
+#[test]
+fn trimming_that_does_not_lower_pressure_backs_off() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    let mut trimming_ticks = 0;
+    for s in 0..600 {
+        let r = step_at(&mut l, &p, &det, estimate(6.0, 6.0), t0 + Duration::from_secs(s));
+        let backed_off = r
+            .steps
+            .iter()
+            .any(|(a, _, o)| matches!(*a, "reclaim" | "pageout") && o.notes.iter().any(|n| n.contains("backing off")));
+        if !backed_off {
+            trimming_ticks += 1;
+        }
+    }
+    assert!(trimming_ticks <= 15, "trimmed on {trimming_ticks} of 600 ticks");
+    assert!(trimming_ticks >= 2, "it must still retry: {trimming_ticks}");
+}
+
+/// Pressure falling tick by tick (so no back-off), the same group is still
+/// not reclaimed again inside the cooldown — unless pressure gets worse.
+#[test]
+fn the_same_target_is_not_trimmed_twice_inside_the_cooldown() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    for s in 0..20u64 {
+        let some = 4.9 - s as f64 * 0.1;
+        step_at(&mut l, &p, &det, estimate(some, some), t0 + Duration::from_secs(s));
+    }
+    {
+        let w = shared.lock().unwrap();
+        assert_eq!(fake::count(&w, "reclaim brave#10"), 1, "{:?}", w.log);
+    }
+
+    // Worse: the page-out rung. That may reach it again.
+    step_at(&mut l, &p, &det, estimate(6.0, 6.0), t0 + Duration::from_secs(20));
+    assert_eq!(fake::count(&shared.lock().unwrap(), "reclaim brave#10"), 2);
+    let pageouts = fake::count(&shared.lock().unwrap(), "pageout 10");
+    step_at(&mut l, &p, &det, estimate(6.0, 6.0), t0 + Duration::from_secs(21));
+    assert_eq!(fake::count(&shared.lock().unwrap(), "pageout 10"), pageouts, "page-out has a cooldown too");
+
+    // And once the cooldown has passed.
+    step_at(&mut l, &p, &det, estimate(3.0, 3.0), t0 + Duration::from_secs(20 + 301));
+    assert_eq!(fake::count(&shared.lock().unwrap(), "reclaim brave#10"), 3);
+}
+
+/// What the user is looking at is never trimmed: not the focused process,
+/// not its renderers and helpers, not the group that holds them.
+#[test]
+fn the_foreground_app_is_never_reclaimed_or_paged_out() {
+    let shared = world();
+    {
+        let mut w = shared.lock().unwrap();
+        w.processes.iter_mut().find(|x| x.pid == 11).unwrap().ppid = 10;
+        w.desktop.focused_pid = Some(10);
+    }
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let report = step_at(&mut l, &p, &det, estimate(6.0, 6.0), Instant::now());
+    assert_eq!(report.rung, Some(Rung::PageOut));
+
+    let w = shared.lock().unwrap();
+    assert_eq!(fake::count(&w, "reclaim brave"), 0, "{:?}", w.log);
+    assert_eq!(fake::count(&w, "pageout 10"), 0, "{:?}", w.log);
+    assert_eq!(fake::count(&w, "pageout 11"), 0, "a renderer of the focused app: {:?}", w.log);
+    assert!(!w.log.iter().any(|e| e.contains("brave")), "{:?}", w.log);
+    assert_eq!(fake::count(&w, "reclaim Discord#20"), 1, "the rung itself still ran: {:?}", w.log);
+}
+
+/// A back-off pause must not outlast rising pressure: once trimming has paused
+/// at the reclaim rung, climbing to page-out — or to tabs and above, where the
+/// ladder would otherwise skip straight to closing tabs and freezing apps —
+/// lifts it. Cheap rungs always run before costly ones.
+#[test]
+fn rising_pressure_lifts_the_back_off() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    // Flat at the reclaim rung for a window: the back-off arms.
+    for s in 0..=10 {
+        step_at(&mut l, &p, &det, estimate(3.0, 3.0), t0 + Duration::from_secs(s));
+    }
+    let paused = step_at(&mut l, &p, &det, estimate(3.0, 3.0), t0 + Duration::from_secs(11));
+    assert!(
+        paused.steps.iter().any(|(_, _, o)| o.notes.iter().any(|n| n.contains("backing off"))),
+        "the back-off should be armed: {:?}",
+        paused.steps
+    );
+
+    // Worse: the page-out rung. Page-out must run now, not after the pause.
+    let before = trims(&shared.lock().unwrap());
+    let r = step_at(&mut l, &p, &det, estimate(6.0, 6.0), t0 + Duration::from_secs(12));
+    assert!(!r.steps.iter().any(|(_, _, o)| o.notes.iter().any(|n| n.contains("backing off"))), "{:?}", r.steps);
+    assert!(trims(&shared.lock().unwrap()) > before, "{:?}", shared.lock().unwrap().log);
+}
+
+/// The same holds where `some` is real PSI (Linux): the guards are shared
+/// policy, so rising to the tab rung lifts a pause armed lower down.
+#[test]
+fn rising_to_the_tab_rung_lifts_the_back_off_on_real_psi() {
+    let shared = world();
+    let p = fake::platform(shared.clone());
+    let det = warm_detector(&p, &shared);
+    let mut l = Ladder::new(config::Ladder::default(), Actuator::for_platform(&p));
+    let t0 = Instant::now();
+    let psi = |some: f64| Pressure { some_avg10: some, ..Default::default() };
+    for s in 0..=10 {
+        step_at(&mut l, &p, &det, psi(6.0), t0 + Duration::from_secs(s));
+    }
+    let r = step_at(&mut l, &p, &det, psi(12.0), t0 + Duration::from_secs(11));
+    assert!(!r.steps.iter().any(|(_, _, o)| o.notes.iter().any(|n| n.contains("backing off"))), "{:?}", r.steps);
+    assert!(r.steps.iter().any(|(a, _, _)| *a == "soft_cap"), "page-out's soft cap runs before tabs: {:?}", r.steps);
 }
