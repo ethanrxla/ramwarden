@@ -41,6 +41,12 @@ design. Test account flows with `?mock=1`.
 (`assets/brand/mac-app-icon.png`) at browser sizes. Hosts and link previews,
 including Vercel's project tile, look for these files at the site root.
 
+Shared links (iMessage, Discord, Slack, X) show a 1200x630 card set by the
+`og:image` / `twitter:image` tags on `index.html` and `threat.html`:
+`assets/social/ramwarden-card.png` and `threatwarden-card.png`. Edit
+`scripts/social-card.html`, re-render with `python scripts/build-social-cards.py`,
+then bump the `?v=` on both tags so chat apps fetch the new card.
+
 Any other static host (Cloudflare Pages, Netlify, GitHub Pages) works the same
 way: upload `web/`. Before going live:
 

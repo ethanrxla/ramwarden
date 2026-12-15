@@ -1,0 +1,108 @@
+<!doctype html>
+<!-- Link-preview card (og:image) source. Render with scripts/build-social-cards.py;
+     open directly in a browser at 1200x630 to tweak. ?warden=ram | ?warden=threat -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg:#0d0b0e; --text:#f2eff0; --muted:#b5a9b0; --eyebrow:#f29ca6; --em:#d3cbd0;
+          --radar:#ff4d5e; --glow:#f2445599; --panel-a:#302028; --panel-b:#161216; --panel-line:#65404d;
+          --lamp:#ff697c; --rule-a:#f24455; --rule-b:#f29ca6; --mono: "Cascadia Mono", Consolas, ui-monospace, monospace; }
+  .threat { --bg:#050407; --text:#ece8f7; --muted:#a59cbf; --eyebrow:#39ff88; --em:#39ff88;
+          --radar:#39ff88; --glow:#8b5cf6aa; --panel-a:#1c1430; --panel-b:#0c0912; --panel-line:#3b2d5c;
+          --lamp:#39ff88; --rule-a:#39ff88; --rule-b:#a78bfa; }
+  * { box-sizing:border-box; margin:0; }
+  html, body { width:1200px; height:630px; overflow:hidden; background:var(--bg); }
+  body { position:relative; color:var(--text); font-family:"Segoe UI", system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+  .city { position:absolute; inset:0; background-size:cover; background-position:70% 40%; opacity:.7; }
+  .shade { position:absolute; inset:0;
+    background: linear-gradient(90deg, var(--bg) 0%, var(--bg) 34%, color-mix(in srgb,var(--bg) 70%,transparent) 58%, color-mix(in srgb,var(--bg) 35%,transparent) 100%),
+                linear-gradient(0deg, var(--bg) 0%, transparent 30%); }
+  .copy { position:absolute; left:72px; top:64px; width:600px; }
+  .brand { display:flex; align-items:center; gap:16px; }
+  .brand img { width:64px; height:64px; image-rendering:pixelated; filter:drop-shadow(0 0 10px var(--glow)); }
+  .brand span { font-size:34px; font-weight:700; letter-spacing:-.5px; }
+  .eyebrow { margin-top:44px; font:600 17px/1 var(--mono); letter-spacing:2.4px; text-transform:uppercase; color:var(--eyebrow); }
+  h1 { margin-top:20px; font-family:Georgia,"Times New Roman",serif; font-weight:500; font-size:78px; line-height:1.02; letter-spacing:-2.5px; }
+  h1 em { color:var(--em); font-weight:400; }
+  .lede { margin-top:26px; font-size:25px; line-height:1.42; color:var(--muted); max-width:560px; }
+  .rule { position:absolute; left:72px; bottom:60px; display:flex; gap:0; }
+  .rule i { display:block; height:5px; border-radius:3px; }
+  .rule i:first-child { width:120px; background:var(--rule-a); } .rule i:last-child { width:72px; background:var(--rule-b); }
+  .site { position:absolute; left:290px; bottom:52px; font:600 19px/1 var(--mono); letter-spacing:1px; color:var(--muted); }
+
+  .radar { position:absolute; right:60px; top:58px; width:400px; height:400px; border-radius:50%;
+    border:1px solid color-mix(in srgb,var(--radar) 30%,transparent);
+    background: conic-gradient(from 300deg, color-mix(in srgb,var(--radar) 30%,transparent), transparent 22%),
+                radial-gradient(circle, color-mix(in srgb,var(--radar) 7%,transparent) 0 30%, transparent 31%),
+                repeating-radial-gradient(circle, transparent 0 56px, color-mix(in srgb,var(--radar) 18%,transparent) 57px 58px),
+                color-mix(in srgb,var(--bg) 55%,transparent); }
+  .radar img { position:absolute; left:50%; top:50%; width:208px; height:208px; transform:translate(-50%,-56%); image-rendering:pixelated; filter:drop-shadow(0 0 22px var(--glow)); }
+  .blip { position:absolute; width:10px; height:10px; border-radius:50%; background:var(--radar); box-shadow:0 0 14px var(--radar); }
+  .b1 { left:22%; top:28%; } .b2 { left:76%; top:64%; opacity:.7; } .b3 { left:64%; top:16%; opacity:.45; }
+
+  .panel { position:absolute; right:44px; bottom:44px; width:440px; padding:18px 20px 16px; border-radius:14px;
+    border:1px solid var(--panel-line); background:linear-gradient(135deg,var(--panel-a),var(--panel-b)); box-shadow:0 18px 48px #000a; }
+  .panel-head { display:flex; align-items:center; gap:10px; font:600 13px/1 var(--mono); letter-spacing:1.8px; color:#e5d8df; }
+  .threat .panel-head { color:#d9d2ee; }
+  .lamp { width:8px; height:8px; border-radius:50%; background:var(--lamp); box-shadow:0 0 12px var(--lamp); }
+  .bar { display:flex; gap:3px; height:10px; margin-top:14px; border-radius:8px; overflow:hidden; }
+  .bar i:nth-child(1) { width:52%; background:#cd2642; } .bar i:nth-child(2) { width:26%; background:#c7bec5; } .bar i:nth-child(3) { width:22%; background:#4a3944; }
+  .status { display:flex; gap:8px; margin-top:14px; }
+  .status span { flex:1; text-align:center; padding:7px 0; border-radius:8px; font:600 14px/1 var(--mono); letter-spacing:1px; border:1px solid #3b2d5c; color:#8f86ab; }
+  .status span.on { border-color:#39ff88; color:#39ff88; background:#39ff8814; box-shadow:0 0 16px #39ff8830; }
+  ul { list-style:none; padding:0; margin-top:12px; }
+  li { display:flex; justify-content:space-between; gap:12px; padding:8px 0; border-top:1px solid color-mix(in srgb,var(--panel-line) 60%,transparent); font-size:17px; }
+  li b { font-weight:600; } li span { color:var(--muted); font-size:16px; }
+  li span.ok { color:var(--eyebrow); }
+</style>
+</head>
+<body>
+<div class="city"></div><div class="shade"></div>
+<div class="radar"><img class="pet" alt=""><i class="blip b1"></i><i class="blip b2"></i><i class="blip b3"></i></div>
+<div class="copy">
+  <div class="brand"><img class="pet" alt=""><span class="name"></span></div>
+  <div class="eyebrow"></div>
+  <h1></h1>
+  <p class="lede"></p>
+</div>
+<div class="rule"><i></i><i></i></div>
+<div class="site">ramwarden.com</div>
+<div class="panel"></div>
+<script>
+const cards = {
+  ram: {
+    name: "RamWarden", city: "../web/assets/city/red-walkers.jpg", pet: "../web/assets/pets/ram.svg",
+    eyebrow: "Memory manager · Windows · macOS · Linux",
+    h1: "Free your RAM.<br><em>Keep your peace.</em>",
+    lede: "Unloads tabs you won't miss and quiets idle apps, reversibly first. Your work stays put.",
+    panel: `<div class="panel-head"><span class="lamp"></span>INSIDE THE WARDEN</div>
+      <div class="bar"><i></i><i></i><i></i></div>
+      <ul><li><b>Idle tab</b><span class="ok">Unloaded · reloads on click</span></li>
+          <li><b>Background app</b><span class="ok">Trimmed</span></li>
+          <li><b>Unsaved draft</b><span>Left alone</span></li></ul>`,
+  },
+  threat: {
+    name: "ThreatWarden", city: "../web/assets/city/blue-walkers.jpg", pet: "../web/assets/pets/threat.svg",
+    eyebrow: "Security companion · RamWarden Pro",
+    h1: "Catch threats.<br><em>Keep your peace.</em>",
+    lede: "Watches for break-ins, tampering and risky software, and explains every call in plain words.",
+    panel: `<div class="panel-head"><span class="lamp"></span>ONE STATUS</div>
+      <div class="status"><span class="on">CLEAR</span><span>WATCH</span><span>ALERT</span></div>
+      <ul><li><b>This computer</b><span class="ok">On watch</span></li>
+          <li><b>System files</b><span>Never touched</span></li></ul>`,
+  },
+};
+const key = new URLSearchParams(location.search).get("warden") || "ram";
+const c = cards[key];
+document.body.classList.toggle("threat", key === "threat");
+document.querySelector(".city").style.backgroundImage = `url(${c.city})`;
+document.querySelectorAll(".pet").forEach((img) => { img.src = c.pet; });
+document.querySelector(".name").textContent = c.name;
+document.querySelector(".eyebrow").textContent = c.eyebrow;
+document.querySelector("h1").innerHTML = c.h1;
+document.querySelector(".lede").textContent = c.lede;
+document.querySelector(".panel").innerHTML = c.panel;
+</script>
+</body>
+</html>

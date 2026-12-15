@@ -135,3 +135,19 @@ test("marketing hooks appear verbatim", () => {
   ]) assert.ok(index.includes(hook), hook);
   assert.doesNotMatch(fs.readFileSync(path.join(WEB, "assets/home.js"), "utf8"), /Your Mac/);
 });
+
+test("link previews: index and threat pages ship a 1200x630 card that exists", () => {
+  for (const [page, card] of [["index.html", "ramwarden-card.png"], ["threat.html", "threatwarden-card.png"]]) {
+    const html = fs.readFileSync(path.join(WEB, page), "utf8");
+    const meta = (attr, key) => html.match(new RegExp(`<meta ${attr}="${key}" content="([^"]*)">`))?.[1];
+    const image = meta("property", "og:image");
+    assert.equal(image?.split("?")[0], `https://ramwarden.com/assets/social/${card}`, page);
+    assert.equal(meta("name", "twitter:image"), image, page);
+    assert.equal(meta("name", "twitter:card"), "summary_large_image", page);
+    assert.equal(meta("property", "og:image:width"), "1200", page);
+    assert.equal(meta("property", "og:image:height"), "630", page);
+    for (const key of ["og:title", "og:description", "og:url", "og:image:alt"]) assert.ok(meta("property", key), `${page} ${key}`);
+    const png = fs.readFileSync(path.join(WEB, "assets/social", card));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630], card);
+  }
+});
