@@ -505,6 +505,12 @@ fn desktop_request(message:&str)->bool {
 mod tests {
     use super::*;
     #[test]
+    fn threat_prompt_spells_out_reply_json_shape() {
+        // The routed parser requires a string `reply` field; a vague "conversational reply string"
+        // makes the model answer with `conversational_reply`, which falls back to the canned error.
+        assert!(crate::assistant_prompt::THREAT_SYSTEM.contains(r#"{"reply":"#));
+    }
+    #[test]
     fn approval_is_expiring_and_single_use_across_transports() {
         let service=Service::new();
         service.pending.lock().unwrap().insert("once".into(),(Instant::now(),Action::PauseManagement));
