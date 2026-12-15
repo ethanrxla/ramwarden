@@ -34,6 +34,10 @@ pub const USAGE_DAILY: &str = "usage_daily";
 /// After a missed renewal, how long service continues while the user is told
 /// to fix their payment (spec 3.3).
 pub const GRACE_SECONDS: u64 = 3 * 86_400;
+/// How far ahead a developer account's signed pass runs. Developer access
+/// itself never expires; the daemon refreshes its pass at least daily, so
+/// this only bounds how long a copied pass outlives revoking the flag.
+pub const DEVELOPER_PASS_SECONDS: u64 = 30 * 86_400;
 /// Devices one subscription covers (spec 7.1).
 pub const DEVICE_LIMIT: u32 = 5;
 
@@ -170,8 +174,9 @@ pub struct Account {
     pub billing: Option<Billing>,
     #[serde(default = "default_device_limit")]
     pub device_limit: u32,
-    /// Operator-managed complimentary developer access. Never accepted from
-    /// account preferences or checkout; paid_until still bounds signed passes.
+    /// Operator-managed developer access: the plan in `tier`, never expiring,
+    /// regardless of `paid_until`. At most one account (a unique index) and
+    /// never accepted from account preferences or checkout.
     #[serde(default)]
     pub developer_access: bool,
     /// What the site and the apps share: warden colors, the pet-comment mute.
@@ -216,6 +221,9 @@ impl Account {
     /// The subscription's state at `now`; `None` before anything was bought.
     pub fn status(&self, now: u64) -> Option<Status> {
         self.tier?;
+        if self.developer_access {
+            return Some(Status::Active);
+        }
         let until = self.paid_until.unwrap_or(0);
         Some(if now < until {
             if self.cancelled {
@@ -233,8 +241,12 @@ impl Account {
     }
 
     /// Until when hosted features are served: paid time, plus grace unless
-    /// the subscriber cancelled.
-    pub fn served_until(&self) -> u64 {
+    /// the subscriber cancelled. A developer account is always a rolling
+    /// [`DEVELOPER_PASS_SECONDS`] ahead of `now`.
+    pub fn served_until(&self, now: u64) -> u64 {
+        if self.developer_access && self.tier.is_some() {
+            return now + DEVELOPER_PASS_SECONDS;
+        }
         match (self.tier, self.paid_until) {
             (Some(_), Some(t)) if self.cancelled => t,
             (Some(_), Some(t)) => t + GRACE_SECONDS,
@@ -243,8 +255,8 @@ impl Account {
     }
 
     /// Each unlocked warden's expiry, for the signed entitlement.
-    pub fn wardens(&self) -> BTreeMap<String, u64> {
-        let until = self.served_until();
+    pub fn wardens(&self, now: u64) -> BTreeMap<String, u64> {
+        let until = self.served_until(now);
         match self.tier {
             Some(t) if until > 0 => t.wardens().iter().map(|w| (w.to_string(), until)).collect(),
             _ => BTreeMap::new(),
@@ -261,7 +273,7 @@ impl Account {
 
     /// Whether `warden` is served at `now`.
     pub fn active(&self, warden: &str, now: u64) -> bool {
-        self.wardens().get(warden).is_some_and(|&t| t > now)
+        self.wardens(now).get(warden).is_some_and(|&t| t > now)
     }
 
     /// The account as the checkout contract knows it.
@@ -519,5 +531,25 @@ mod tests {
         assert!(a.active("ram", NOW) && !a.active("threat", NOW));
         BillingUpdate { paid_until: Some(NOW + 50), ..Default::default() }.apply(&mut a);
         assert_eq!(a.paid_until, Some(NOW + 100));
+    }
+
+    #[test]
+    fn developer_access_never_expires_but_its_pass_is_short() {
+        let mut a = account();
+        a.developer_access = true;
+        a.tier = Some(Tier::Pro);
+        a.paid_until = Some(NOW - 30 * DAY);
+        let later = NOW + 10 * 365 * DAY;
+        for now in [NOW, later] {
+            assert_eq!(a.status(now), Some(Status::Active), "a stale paid_until is ignored");
+            assert!(a.active("threat", now) && a.active("ram", now));
+            assert_eq!(a.effective_device_limit(now), 5);
+            let pass = a.wardens(now);
+            assert_eq!(pass.get("threat"), Some(&(now + DEVELOPER_PASS_SECONDS)), "rolling, not forever");
+        }
+        a.developer_access = false;
+        assert_eq!(a.status(NOW), Some(Status::Lapsed), "revoking the flag ends it");
+        assert!(!a.active("threat", NOW));
+        assert!(a.wardens(NOW).values().all(|&t| t <= NOW), "the pass holds only past expiries");
     }
 }

@@ -274,8 +274,8 @@ fn identity_json(i: &Identity) -> Value {
 pub async fn account_json(c: &Cloud, a: &Account, now: u64) -> Result<Value, Response> {
     let devices = c.store.devices(&a.id).await.map_err(storage)?;
     let used = c.store.used_today(&a.id, now).await.map_err(storage)?;
-    let wardens = a.wardens();
-    let until = a.served_until();
+    let wardens = a.wardens(now);
+    let until = a.served_until(now);
     Ok(json!({
         "id": a.id,
         "identity": identity_json(&a.identity),
@@ -488,7 +488,7 @@ mod developer_tests {
     use super::*;
     use ramwarden_cloud::model::{Identity, Tier};
     #[test]
-    fn complimentary_access_keeps_plan_limits_and_expiry() {
+    fn developer_access_keeps_plan_limits_and_never_expires() {
         let now = 1_000_000;
         let mut a = Account::new("owner".into(), Identity::email("owner@example.com"), now);
         a.developer_access = true;
@@ -500,8 +500,12 @@ mod developer_tests {
             assert!(a.active("ram", now));
             assert_eq!(a.active("threat", now), threat);
         }
-        a.cancelled = true;
-        assert_eq!(device_limit(&a, now + 101), 1);
-        assert!(!a.active("threat", now + 101));
+        let years = now + 10 * 365 * 86_400;
+        assert_eq!(device_limit(&a, years), 5, "paid_until does not bound developer access");
+        assert!(a.active("threat", years));
+        assert_eq!(plan_name(&a, years), "pro");
+        a.developer_access = false;
+        assert_eq!(device_limit(&a, years), 1, "revoking the flag ends it");
+        assert!(!a.active("threat", years));
     }
 }
