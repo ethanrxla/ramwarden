@@ -20,6 +20,8 @@ is the site's part of it.
 | `link.html?code=XXXX-XXXX` | Approves a device sign-in (RFC 8628). The daemon opens it after `POST /v1/device/start` |
 | `privacy.html` | Privacy policy (draft until launch) |
 | `notices.html` | Open-source notices: the projects the wardens are built on and their licences |
+| `blog/`, `blog/<slug>/` | Blog index and posts, generated from `content/blog/*.md` (see Blog below) |
+| `blog/rss.xml`, `sitemap.xml`, `robots.txt` | RSS 2.0 feed of published posts, sitemap of the public pages and posts, robots file. Also generated |
 | `install.sh`, `install.ps1` | Installers that the personal one-liner runs (product spec section 5) |
 
 Both warden tabs share one skeleton, in this order, with the same components:
@@ -34,6 +36,24 @@ Both warden tabs share one skeleton, in this order, with the same components:
 | 6 | Pricing (`#pricing`) | `assets/pricing.js`, the same on both | same |
 | 7 | FAQ (`#faq`) | Short | Short |
 | 8 | Footer | Same | Same |
+
+### Blog
+
+- Sources are `content/blog/<slug>.md`: front matter `title`, `description`
+  (170 characters at most), `date` (YYYY-MM-DD), `status` (`draft` or
+  `published`), optional `tags`, `author`, `image`; then Markdown.
+- `node scripts/build-blog.mjs` writes the generated files listed above. They
+  are committed, so the site keeps no build step and any static host serves
+  them. `--check` exits 1 when they are out of date.
+- Only `published` posts appear anywhere: index, post pages, feed, sitemap.
+- Each post page has a canonical URL `https://ramwarden.com/blog/<slug>/`,
+  Open Graph `article` tags, a Twitter card and `BlogPosting` JSON-LD.
+- The feed is RSS 2.0, newest 50 posts, `guid` = the post URL, so a reader
+  that remembers guids (the LinkedIn bot) sees each post once.
+- Markdown is a small subset rendered with no dependencies. Raw HTML is never
+  passed through, and links are limited to http(s), mailto, `#` and site paths.
+- Blog pages load no site scripts other than Vercel analytics, and share the
+  site's stylesheet, header and footer.
 
 ### API routes the site calls
 
@@ -211,7 +231,10 @@ host-only settings. Production credentials never belong in website assets.
 - `node --test web/tests/*.test.mjs`: user-code normalisation against the
   server's alphabet, base58, hex encoding, wallet error wording, OS detection,
   the API client's session handling, the pet's look, pricing math, and the
-  copy rules (no em dashes, no engine or provider names, no "our server").
+  copy rules (no em dashes, no engine or provider names, no "our server"),
+  and the blog: front matter validation, Markdown escaping and link
+  filtering, drafts kept off the site, the feed and sitemap, and that the
+  committed blog output matches `content/blog/`.
 - `node web/tests/e2e.cjs`: Chromium against the mock with injected fake
   MetaMask (EIP-6963) and Phantom. Both tabs have the same section order;
   the install box in signed-out, trial and lapsed states; the pricing toggle;
