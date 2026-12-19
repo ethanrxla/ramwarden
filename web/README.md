@@ -24,6 +24,15 @@ node --test web/tests/*.test.mjs   # unit
 node web/tests/e2e.cjs             # browser, needs Playwright + Chromium
 ```
 
+## Blog
+
+`/blog/` is built from Markdown in [`content/blog/`](../content/blog/README.md)
+by `node scripts/build-blog.mjs`, which writes `blog/`, `blog/rss.xml`,
+`sitemap.xml` and `robots.txt` here. The output is committed (the site still
+has no build step), and `web/tests/blog.test.mjs` fails if it is out of date.
+Posts with `status: draft` stay off the site. The LinkedIn bot reads
+`https://ramwarden.com/blog/rss.xml`.
+
 ## Deploy
 
 ramwarden.com is the Vercel project `ethanrxlas-projects/ramwarden`, connected
@@ -32,6 +41,8 @@ command. A push to `main` deploys production. Every other branch gets a preview.
 `.vercelignore` keeps `tests/`, the Dockerfile, `nginx.conf` and this README off
 the site. With the root directory set to `web`, Vercel never reads the repo-root
 `vercel.json`, which describes a separate container setup for the API.
+`web/vercel.json` only turns off preview deploys for `claude/*` and `codex/*`
+agent branches.
 
 Previews (`*.vercel.app`) are for layout checks. They call the production API,
 which only allows `https://ramwarden.com`, so live sign-in fails there by
