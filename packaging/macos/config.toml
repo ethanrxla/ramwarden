@@ -25,15 +25,15 @@ release_below = 1.0
 
 [processes]
 # EMPTY ON PURPOSE. The watchlist is the ceiling for SIGSTOP/SIGTERM/SIGKILL, so
-# with it empty the daemon can unload browser tabs but cannot freeze or kill any
+# with it empty the daemon can unload or close tabs but cannot freeze or kill any
 # application. Add names here (as `ps -o comm` shows them) to opt an app in, e.g.
 #   watchlist = ["Discord", "Slack"]
 watchlist = []
 
 [tabs]
 # Housekeeping that runs at any memory pressure, not only when RAM is short.
-sweep_minutes = 5          # unload idle tabs this often; 0 turns the sweep off
-close = "dry-run"          # off | dry-run (log what would close) | live
+sweep_minutes = 5          # check idle tabs this often (0 turns the sweep off)
+close = "live"             # live (default) | review (ask first) | dry-run (log only) | off
 close_after_hours = 4      # a tab must be idle this long before it can be closed until the warden has learned your pace (1 h minimum)
 learn_pace = true          # learn the idle floor from how you come back to tabs (1 h to 1 day)
 close_below_return = 0.3   # and its return chance (Jev-adjusted) below this

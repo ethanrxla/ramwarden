@@ -5,6 +5,6 @@ port = 7823
 [processes]
 watchlist = []
 [tabs]
-close = "dry-run"
+close = "live"             # live (default) | review (ask first) | dry-run (log only) | off
 keep_tabs = 6
 budget_idle_minutes = 60
