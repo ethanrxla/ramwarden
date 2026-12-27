@@ -69,29 +69,28 @@ pub async fn answer(State(st): State<AppState>, Json(r): Json<AnswerRequest>) ->
         // Free, explain or decline: the storage warden's flows.
         Ok(Answered::Storage { pick, proposal }) => Ok(Json(crate::storage::routes::answered(&st, pick, proposal).await)),
         Ok(Answered::Close(tab)) => {
-            // The same checked path as a manual close: a fresh report, the right
-            // owner, the same URL, and `can_close` all re-checked now.
+            // close_safe returns the original choice even if the browser
+            // replaced its ID while the question was up.
             let result = st.close_safe(std::slice::from_ref(&tab.target), true).await;
-            let outcome = if result.confirmed.contains(&tab.target) {
+            let outcome = if let Some(failure) = result.close_refusals.first() {
+                CloseResult::Refused(failure.reason)
+            } else if result.confirmed.contains(&tab.target) {
                 CloseResult::Confirmed
             } else if result.queued.contains(&tab.target) {
                 CloseResult::Queued
             } else {
-                CloseResult::Refused
+                return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false}))));
             };
-            if outcome != CloseResult::Refused
+            let ok = !matches!(outcome, CloseResult::Refused(_));
+            if ok
                 && let Ok(h) = st.history.lock()
             {
                 let _ = h.save_tabs(&[(tab.target.url.clone(), tab.title.clone())], 0.0, "warden", "check-in");
             }
-            let reply = if !result.extension_update_required.is_empty() {
-                "Your browser is still running my old extension. Reload RamWarden at chrome://extensions, then try again. I haven’t closed that tab.".to_string()
-            } else {
-                st.voice.after_close(&tab.target, outcome, now)
-            };
-            tracing::info!("voice: user asked to close {} ({outcome:?})", tab.target.url);
+            let reply = st.voice.after_close(&tab.target, outcome, Instant::now());
+            if ok { tracing::info!("voice: user asked to close {} ({outcome:?})", tab.target.url); }
             Ok(Json(json!({
-                "ok": outcome != CloseResult::Refused,
+                "ok": ok,
                 "reply": reply,
                 "closed": outcome == CloseResult::Confirmed,
                 "queued": outcome == CloseResult::Queued,

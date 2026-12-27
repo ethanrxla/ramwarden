@@ -109,6 +109,22 @@ fn keep_holds_the_tab_out_of_closing_for_a_day_and_stops_the_questions() {
 }
 
 #[test]
+fn a_question_and_a_keep_still_hold_a_replaced_tab() {
+    let v = Voice::default();
+    let rows = vec![row(1, 200, 0.1, 300)];
+    let original = rows[0].target.clone();
+    let replacement = Target { id: 7, ..original.clone() };
+    let other = Target { browser: "other".into(), ..replacement.clone() };
+    let now = Instant::now();
+    let b = v.speak(&cfg(), &scene(&rows, &[original], now, DAY0)).unwrap();
+    assert!(v.holds(&cfg(), &replacement, now), "the question is still open");
+    v.answer(&b.id, Pick::Keep, now).unwrap();
+    assert!(v.holds(&cfg(), &replacement, at(now, 30)));
+    assert!(!v.holds(&cfg(), &other, now));
+    assert!(!v.holds(&cfg(), &replacement, at(now, 25 * 60)));
+}
+
+#[test]
 fn close_hands_the_tab_back_to_the_caller_and_a_refusal_is_reported_honestly() {
     let v = Voice::default();
     let rows = vec![row(1, 200, 0.1, 300)];
@@ -117,7 +133,7 @@ fn close_hands_the_tab_back_to_the_caller_and_a_refusal_is_reported_honestly() {
     let b = v.speak(&cfg(), &scene(&rows, &closing, t0, DAY0)).unwrap();
     let Answered::Close(tab) = v.answer(&b.id, Pick::Close, t0).unwrap() else { panic!() };
     assert_eq!(tab.target, rows[0].target);
-    let reply = v.after_close(&tab.target, CloseResult::Refused, t0);
+    let reply = v.after_close(&tab.target, CloseResult::Refused(CloseRefusal::Unconfirmed), t0);
     assert!(reply.contains("couldn't"), "{reply}");
     assert!(!v.holds(&cfg(), &tab.target, t0), "a refusal is not a keep");
 }

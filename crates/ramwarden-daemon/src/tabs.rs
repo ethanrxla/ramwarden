@@ -22,6 +22,8 @@
 //!   tab; replacing is correct.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +174,17 @@ pub struct Registry {
     /// tab id -> the browser that reported it.
     owners: HashMap<i64, String>,
     reported_at: HashMap<String, std::time::Instant>,
+    /// Browser and tab ID scope an unload delay. Reports invalidate it as
+    /// soon as the page or its activity changes, even between sweeps.
+    discard_delays: HashMap<String, HashMap<i64, DiscardDelay>>,
+    /// Open tabs that survived the disappearance of another copy. Never
+    /// infer that such a tab replaced the missing one based on URL alone.
+    surviving_copies: HashMap<String, HashSet<i64>>,
+}
+
+struct DiscardDelay {
+    request: String,
+    until: Instant,
 }
 
 impl Registry {
@@ -192,6 +205,9 @@ impl Registry {
     /// socket and silently lose them.
     pub fn disconnect_socket(&mut self, conn_id: &str) {
         self.socket_tabs.remove(conn_id);
+        self.discard_delays.remove(conn_id);
+        self.surviving_copies.remove(conn_id);
+        self.reported_at.remove(conn_id);
         self.owners.retain(|_, owner| owner != conn_id);
     }
 
@@ -207,10 +223,32 @@ impl Registry {
         for t in &tabs {
             self.owners.insert(t.id, browser.to_string());
         }
-        match transport {
-            Transport::Socket => self.socket_tabs.insert(browser.to_string(), tabs),
-            Transport::Poll => self.poll_tabs.insert(browser.to_string(), tabs),
+        let reports = match transport {
+            Transport::Socket => &mut self.socket_tabs,
+            Transport::Poll => &mut self.poll_tabs,
         };
+        if let Some(old) = reports.get(browser) {
+            let current: HashMap<_, _> = tabs.iter().map(|t| (t.id, t)).collect();
+            if transport == Transport::Socket {
+                let missing: HashSet<_> = old.iter().filter(|t| !current.contains_key(&t.id))
+                    .map(|t| t.url.as_str()).collect();
+                let copies = self.surviving_copies.entry(browser.to_owned()).or_default();
+                copies.retain(|id| current.contains_key(id));
+                copies.extend(old.iter().filter(|t| missing.contains(t.url.as_str())
+                    && current.get(&t.id).is_some_and(|new| new.url == t.url)).map(|t| t.id));
+            }
+            if let Some(delays) = self.discard_delays.get_mut(browser) {
+                let now = Instant::now();
+                let previous: HashMap<_, _> = old.iter().map(|t| (t.id, t)).collect();
+                delays.retain(|id, delay| {
+                    delay.until > now && previous.get(id).zip(current.get(id)).is_some_and(|(a, b)| {
+                        a.url == b.url && a.status == b.status && a.discarded == b.discarded
+                            && a.last_active_ms == b.last_active_ms
+                    })
+                });
+            }
+        }
+        reports.insert(browser.to_owned(), tabs);
     }
 
     /// A tab the browser confirmed is gone.
@@ -315,7 +353,38 @@ impl Registry {
         }
     }
 
+    pub fn surviving_copy(&self, browser: &str, id: i64) -> bool {
+        self.surviving_copies.get(browser).is_some_and(|ids| ids.contains(&id))
+    }
+
+    pub fn discard_delayed(&self, browser: &str, id: i64, now: Instant) -> bool {
+        self.discard_delays.get(browser).and_then(|tabs| tabs.get(&id)).is_some_and(|delay| now < delay.until)
+    }
+
+    /// Short duplicate suppression for commands in flight or queued for polling.
+    pub fn start_discard(&mut self, browser: &str, id: i64, request: &str) {
+        self.discard_delays.entry(browser.to_owned()).or_default().insert(id, DiscardDelay {
+            request: request.to_owned(), until: Instant::now() + Duration::from_secs(90),
+        });
+    }
+
+    pub fn finish_discard(&mut self, browser: &str, id: i64, request: &str, confirmed: bool) {
+        // A changed report may have invalidated or superseded this attempt.
+        if let Some(delay) = self.discard_delays.get_mut(browser).and_then(|tabs| tabs.get_mut(&id))
+            && delay.request == request
+        {
+            if confirmed {
+                self.mark_discarded(browser, &[id]);
+            } else {
+                delay.until = Instant::now() + Duration::from_secs(3600);
+            }
+        }
+    }
+
     pub fn mark_discarded(&mut self, browser: &str, ids: &[i64]) {
+        if let Some(delayed) = self.discard_delays.get_mut(browser) {
+            for id in ids { delayed.remove(id); }
+        }
         if let Some(tabs) = self.socket_tabs.get_mut(browser).or_else(|| self.poll_tabs.get_mut(browser)) {
             for tab in tabs { if ids.contains(&tab.id) { tab.discarded = Some(true); } }
         }
@@ -344,6 +413,12 @@ impl Registry {
 
 
 impl Tab {
+    /// Restoring a session can leave a page unloaded without the browser
+    /// having performed a discard in this session.
+    pub fn unloaded(&self) -> bool {
+        self.discarded == Some(true) || self.status.as_deref() == Some("unloaded")
+    }
+
     /// Whether the page has finished loading. Chrome reports a discarded tab
     /// as `unloaded`, never `complete`; until 2026-11-18 only `complete`
     /// counted, so every unloaded tab ranked as "page is loading" and could

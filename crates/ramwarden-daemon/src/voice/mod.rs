@@ -40,6 +40,7 @@ use ramwarden_core::structures::{LinkedQueue, Lru};
 use serde::{Deserialize, Serialize};
 
 use crate::browser::{Row, Target};
+use crate::hub::CloseRefusal;
 use lines::{Lines, fill};
 
 /// How long each kind of bubble stays up if nobody answers it.
@@ -169,7 +170,7 @@ pub struct Stale;
 pub enum CloseResult {
     Confirmed,
     Queued,
-    Refused,
+    Refused(CloseRefusal),
 }
 
 /// What the world looks like when the voice is asked to speak.
@@ -477,9 +478,9 @@ impl Voice {
         match result {
             CloseResult::Confirmed => s.reply(&r.close, now),
             CloseResult::Queued => s.reply(&r.close_queued, now),
-            CloseResult::Refused => {
+            CloseResult::Refused(reason) => {
                 s.answers.put_hot(tab.clone(), (Answer::Later, now));
-                s.reply(&r.close_failed, now)
+                s.reply(&r.close_failed[&reason], now)
             }
         }
     }
@@ -604,8 +605,14 @@ impl Inner {
     }
 
     fn holds(&self, cfg: &config::Voice, target: &Target, now: Instant) -> bool {
-        let asking = self.current.as_ref().is_some_and(|(b, until)| now < *until && b.tab.as_ref().is_some_and(|t| &t.target == target));
-        let kept = matches!(self.answers.peek(target), Some((Answer::Keep, at)) if now.saturating_duration_since(*at) < minutes(cfg.keep_hours * 60.0));
+        // An unload can replace a held ID. A hold may conservatively spare
+        // every matching copy, whereas a close must identify exactly one.
+        let matches = |held: &Target| held.browser == target.browser && held.url == target.url;
+        let asking = self.current.as_ref().is_some_and(|(b, until)| now < *until && b.tab.as_ref().is_some_and(|t| matches(&t.target)));
+        let kept = self.answers.iter_hot().any(|(held, (answer, at))| {
+            matches!(answer, Answer::Keep) && matches(held)
+                && now.saturating_duration_since(*at) < minutes(cfg.keep_hours * 60.0)
+        });
         asking || kept
     }
 

@@ -172,7 +172,7 @@ pub fn record_batch(
     let now = unix_now() as i64;
     outcomes(result)
         .filter_map(|(t, res)| {
-            let d = match rows.get(t) {
+            let mut d = match rows.get(t) {
                 Some(r) => r.decision(action, res, trigger, reason(r), now),
                 // No row: the tab left the report between choosing and acting.
                 None => NewDecision {
@@ -189,6 +189,9 @@ pub fn record_batch(
                     ..Default::default()
                 },
             };
+            if res == "refused" && let Some(failure) = result.close_refusals.iter().find(|f| &f.target == t) {
+                d.inputs["close_refusal"] = json!(failure.reason);
+            }
             h.record_decision(&d, now).ok()
         })
         .count()

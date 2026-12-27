@@ -117,6 +117,86 @@ async fn analysis_and_unload_flow_confirm_only_matching_browser_request_and_ids(
     browser.abort();
 }
 #[tokio::test]
+async fn refused_unloads_yield_the_batch_until_an_hour_or_a_changed_report() {
+    tokio::time::pause();
+    let st = state();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut tabs: Vec<_> = (1..=10).map(tab).collect();
+    {
+        let mut hub = st.hub.lock().unwrap();
+        hub.attach("b", tx);
+        hub.deliver_tabs("b", tabs.clone());
+    }
+    let batch = || {
+        let hub = st.hub.lock().unwrap();
+        ramwarden_daemon::browser::snapshot(&hub.reg, 30).into_iter()
+            .filter(|r| r.eligible).take(5).map(|r| r.target).collect::<Vec<_>>()
+    };
+    let first = batch();
+    let refuse = async {
+        let msg: Value = serde_json::from_str(&rx.recv().await.unwrap()).unwrap();
+        assert_eq!(msg["tabIds"], json!([1,2,3,4,5]));
+        st.hub.lock().unwrap().deliver_discard("b", msg["requestId"].as_str().unwrap(), vec![]);
+    };
+    let (result, ()) = tokio::join!(st.discard_tabs(&first), refuse);
+    assert_eq!(result.refused, first);
+    let ids = || batch().iter().map(|t| t.id).collect::<Vec<_>>();
+    // Synthetic time. Ticking idle minutes and a new title do not clear a refusal.
+    tokio::time::advance(std::time::Duration::from_secs(3599)).await;
+    for t in &mut tabs {
+        t.inactive_minutes += 60;
+        t.title.push('!');
+    }
+    st.hub.lock().unwrap().deliver_tabs("b", tabs.clone());
+    assert_eq!(ids(), [6,7,8,9,10]);
+    tabs[0].last_active_ms = 1234.5;
+    tabs[1].url.push_str("#new");
+    tabs[2].status = Some("loading".into());
+    tabs[3].discarded = Some(true);
+    st.hub.lock().unwrap().deliver_tabs("b", tabs.clone());
+    assert_eq!(ids(), [1,2,6,7,8]);
+    // A transient change clears the refusal even once the original value returns.
+    tabs[2].status = Some("complete".into());
+    tabs[3].discarded = Some(false);
+    st.hub.lock().unwrap().deliver_tabs("b", tabs);
+    assert_eq!(ids(), [1,2,3,4,6]);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert_eq!(ids(), [1,2,3,4,5]);
+}
+
+#[tokio::test]
+async fn an_old_reply_does_not_extend_a_new_attempt_after_navigation() {
+    tokio::time::pause();
+    let st = state();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut page = tab(1);
+    {
+        let mut hub = st.hub.lock().unwrap();
+        hub.attach("b", tx);
+        hub.deliver_tabs("b", vec![page.clone()]);
+    }
+    let attempt = |url| {
+        let state = st.clone();
+        tokio::spawn(async move {
+            state.discard_tabs(&[Target { browser: "b".into(), id: 1, url }]).await
+        })
+    };
+    let first = attempt(page.url.clone());
+    let msg: Value = serde_json::from_str(&rx.recv().await.unwrap()).unwrap();
+    page.url.push_str("/elsewhere");
+    st.hub.lock().unwrap().deliver_tabs("b", vec![page.clone()]);
+    let next = attempt(page.url);
+    let _next_command = rx.recv().await.unwrap();
+    st.hub.lock().unwrap().deliver_discard("b", msg["requestId"].as_str().unwrap(), vec![]);
+    first.await.unwrap();
+    // The newer attempt timed out without a reply. Only its 90 s delay applies.
+    tokio::time::advance(std::time::Duration::from_secs(91)).await;
+    next.await.unwrap();
+    let hub = st.hub.lock().unwrap();
+    assert!(ramwarden_daemon::browser::snapshot(&hub.reg, 30)[0].eligible);
+}
+
+#[tokio::test]
 async fn polling_delivery_is_queued_not_claimed_as_savings() {
     let st = state();
     st.hub

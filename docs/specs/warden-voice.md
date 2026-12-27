@@ -31,15 +31,17 @@ separate implementation in `web/` and never comment on anything real.
   - *Keep*: the tab is held out of every automatic close (sweep, budget,
     duplicates) for `keep_hours` (24). Unloading is still allowed, because it
     is reversible and the tab stays in the strip.
-  - *Close*: the tab is closed now, through the same checked path as a manual
-    close (`close_selected_tabs`: fresh report, owner and URL match,
-    `can_close`). It goes in the reopen list. If the browser does not confirm,
-    the reply says so: an unconfirmed close is not reported as done.
+  - *Close* uses the review path (`close_safe`, see manual-tab-close.md).
+    Confirmed closes go in the reopen list. The reply distinguishes a gone
+    or changed tab, multiple matching tabs, safety and status guards, an old
+    extension, a disconnected browser and a missing fresh report. Only a
+    command actually sent can lack browser confirmation.
   - *Later* (or dismissing the bubble, or letting it expire): nothing closes
     because of the question, and that tab is not asked about again for
     `later_hours` (6).
   - While a check-in is on screen its tab is held, so a sweep cannot close the
-    tab out from under the question.
+    tab out from under the question. Pending questions and keeps spare all
+    exact URL matches in that browser when an ID may have changed.
 - **Who gets asked about.** Only tabs the warden may close (`can_close`:
   never active, pinned, audible, private, loading or protected), idle at least
   `ask_after_minutes` (60), and not answered recently. First the tabs the next

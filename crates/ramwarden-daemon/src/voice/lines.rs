@@ -38,7 +38,7 @@ pub struct Replies {
     pub keep: Vec<String>,
     pub close: Vec<String>,
     pub close_queued: Vec<String>,
-    pub close_failed: Vec<String>,
+    pub close_failed: std::collections::HashMap<crate::hub::CloseRefusal, Vec<String>>,
     pub later: Vec<String>,
     pub muted: Vec<String>,
 }
@@ -58,9 +58,10 @@ impl Lines {
         [
             &self.check_in, &q.any, &q.many_tabs, &q.high_memory, &q.calm,
             &self.activity.unloaded, &self.activity.closed,
-            &r.keep, &r.close, &r.close_queued, &r.close_failed, &r.later, &r.muted,
+            &r.keep, &r.close, &r.close_queued, &r.later, &r.muted,
         ]
         .into_iter()
+        .chain(r.close_failed.values())
         .flatten()
         .collect()
     }
@@ -91,7 +92,8 @@ mod tests {
         assert_eq!(l.warden, "ram");
         for pool in [&l.check_in, &l.quips.any, &l.quips.many_tabs, &l.quips.high_memory, &l.quips.calm,
             &l.activity.unloaded, &l.activity.closed, &l.replies.keep, &l.replies.close,
-            &l.replies.close_queued, &l.replies.close_failed, &l.replies.later, &l.replies.muted]
+            &l.replies.close_queued, &l.replies.later, &l.replies.muted]
+            .into_iter().chain(l.replies.close_failed.values())
         {
             assert!(!pool.is_empty());
         }

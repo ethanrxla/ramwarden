@@ -15,6 +15,9 @@
   stood (`consulted`, `asked`, `return_24h`, `unsaved`, `veto`, `blended`) or
   why Jev was not consulted, and a 16-dimension decision vector
   (`TabVector`). App rows carry the app features and Jev's four answers.
+- For a refused sweep close, `inputs.close_refusal` records the guard or
+  missing acknowledgement. The proposed close reason remains available
+  alongside it. A refusal before dispatch creates no browser request event.
 - Outcomes are written back to the row: an unload the user came back to is
   `returned` (from the existing tab-outcome reconcile), a live close the user
   reopened is `reopened` (from the extension's `POST /browser/feedback`

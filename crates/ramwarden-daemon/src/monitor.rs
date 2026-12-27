@@ -112,6 +112,16 @@ impl TabCloser for Tabs {
     }
 }
 
+fn unload_batch(
+    rows: &[crate::browser::Row],
+    close: &[crate::browser::Target],
+    mode: &str,
+) -> Vec<crate::browser::Target> {
+    rows.iter()
+        .filter(|r| r.eligible && (mode != "live" || !close.contains(&r.target)))
+        .take(crate::browser::BATCH_LIMIT).map(|r| r.target.clone()).collect()
+}
+
 /// One release pass: unload the top idle tabs, then close the long-idle ones the
 /// user is unlikely to come back to (when `[tabs] close` allows it).
 async fn release_tabs(state: &AppState, trigger: &str) {
@@ -121,9 +131,7 @@ async fn release_tabs(state: &AppState, trigger: &str) {
         let rows = crate::tabreview::snapshot(state);
         let mut close = crate::browser::close_candidates(&rows, &state.tabs_config());
         state.voice.hold_back(&state.cfg.voice, &mut close, Instant::now());
-        let unload: Vec<_> = rows.iter()
-            .filter(|r| r.eligible && !close.contains(&r.target))
-            .take(crate::browser::BATCH_LIMIT).map(|r| r.target.clone()).collect();
+        let unload = unload_batch(&rows, &close, &state.cfg.tabs.close);
         let est_mb: std::collections::HashMap<_, _> = rows.iter()
             .map(|r| (r.target.clone(), r.est_mb as u64)).collect();
         let decided: std::collections::HashMap<_, _> = rows.into_iter()
@@ -847,6 +855,22 @@ fn to_sample(s: &Signals) -> SignalSample {
 mod tests {
     use super::*;
     use ramwarden_core::ladder::Rung;
+
+    #[test]
+    fn only_live_closes_reserve_unload_slots() {
+        let tabs: Vec<_> = (1..=7).map(|id| crate::tabs::Tab {
+            id, url: format!("https://example.org/{id}"), inactive_minutes: 500,
+            active: Some(false), pinned: Some(false), audible: Some(false), discarded: Some(false),
+            status: Some("complete".into()), auto_discardable: Some(true), discard_supported: Some(true),
+            ..Default::default()
+        }).collect();
+        let rows = crate::browser::rank("b", &tabs, 30);
+        let targets: Vec<_> = rows.iter().map(|r| r.target.clone()).collect();
+        for mode in ["dry-run", "off", "review"] {
+            assert_eq!(unload_batch(&rows, &targets[..2], mode), targets[..5], "{mode}");
+        }
+        assert_eq!(unload_batch(&rows, &targets[..2], "live"), targets[2..]);
+    }
 
     /// The first relaunch never ran: its hand-built `cmd /c` line reached cmd.exe
     /// with `\"`-escaped quotes. The launcher lives in a path with a space and is

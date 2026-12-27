@@ -100,7 +100,8 @@ async fn respond(State(st):State<AppState>,Json(body):Json<Response>)->Result<Js
         if !closed.is_empty() && let Ok(h)=st.history.lock() {
             let _=h.save_tabs(&closed,0.0,"warden","review");
         }
-        return Ok(Json(serde_json::json!({"confirmed":result.confirmed,"refused":result.refused})));
+        return Ok(Json(serde_json::json!({"confirmed":result.confirmed,"refused":result.refused,
+            "close_refusals":result.close_refusals})));
     }
     Ok(Json(serde_json::json!({"ok":true})))
 }

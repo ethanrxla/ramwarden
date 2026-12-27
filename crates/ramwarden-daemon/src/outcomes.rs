@@ -52,7 +52,7 @@ pub fn reconcile(h: &History, browser: &str, tabs: &[Tab], now: i64) -> usize {
     let mut returned = 0;
     for t in tabs {
         let Some(&(host, unloaded_at)) = by_id.get(&t.id) else { continue };
-        let loaded_again = t.discarded == Some(false);
+        let loaded_again = t.discarded.is_some() && !t.unloaded();
         let used_since = t.inactive_minutes <= RECENT_MINUTES;
         // Tab ids restart with the browser; the host guards against a new tab
         // that merely reuses the number.
@@ -97,6 +97,16 @@ mod tests {
 
     fn tab(id: i64, url: &str, discarded: bool, idle: i64) -> Tab {
         serde_json::from_value(serde_json::json!({"id":id,"url":url,"inactiveMinutes":idle,"discarded":discarded})).unwrap()
+    }
+
+    #[test]
+    fn restored_unloaded_status_is_not_a_return() {
+        let h = History::in_memory().unwrap();
+        let r = row(1, "https://example.org/a");
+        record(&h, &[&r], 1_000);
+        let mut restored = tab(1, &r.target.url, false, 0);
+        restored.status = Some("unloaded".into());
+        assert_eq!(reconcile(&h, "b", &[restored], 2_000), 0);
     }
 
     #[test]
