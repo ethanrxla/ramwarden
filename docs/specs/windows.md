@@ -144,9 +144,15 @@ The ladder keeps the Linux thresholds, hysteresis and cumulative escalation:
 |---|---|
 | reclaim | Trim the working set of idle groups, largest first |
 | page-out | Soft working-set caps on idle groups, released when pressure passes |
-| tabs | Unchanged: the extension plus `tabpolicy` |
+| tabs | Use the shared daemon policy in [Browser memory](browser-memory.md) |
 | suspend | `NtSuspendProcess` on idle **watchlisted** apps |
 | kill | `WM_CLOSE`, the grace countdown, then `TerminateProcess` |
+
+Windows, Linux and macOS share the five-tab unload batch. A restored tab with
+status `unloaded` costs zero estimated page MB even if `discarded` is false.
+An unchanged refusal yields its slot for an hour. Only live closes reserve
+tabs from unloading. A pending close follows a missing ID only to one exact
+URL in the same browser. The warden explains why a close was refused.
 
 **Guards on the trimming rungs** (reclaim and page-out). These exist because
 of the 2026-12-06 loop: with 13 GB of RAM available, commit at 92% held `some`

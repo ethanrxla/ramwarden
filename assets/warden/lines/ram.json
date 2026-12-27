@@ -54,9 +54,22 @@
     "close_queued": [
       "Asked the browser to close it. It goes on its next check-in."
     ],
-    "close_failed": [
-      "I couldn't close it. The browser didn't confirm, so it's still open."
-    ],
+    "close_failed": {
+      "gone": ["I couldn't find that tab. It may be gone or replaced."],
+      "changed": ["That tab changed since I asked. I left it alone."],
+      "ambiguous": ["I found more than one possible match. I couldn't tell which tab you meant."],
+      "active": ["That tab is active now. I left it open."],
+      "pinned": ["That tab is pinned. I left it open."],
+      "audible": ["That tab is playing audio. I left it open."],
+      "loading": ["That page is still loading. I left it open."],
+      "protected": ["That tab is protected now. I left it open."],
+      "recent": ["You used that tab recently. I left it open."],
+      "status_not_allowed": ["I couldn't close that tab safely in its current state."],
+      "extension_too_old": ["The browser extension is too old to close tabs safely. Update it and reload it."],
+      "disconnected": ["I couldn't close it. The browser isn't connected."],
+      "no_fresh_report": ["I couldn't get a fresh tab list from the browser. I left the tab alone."],
+      "unconfirmed": ["I couldn't verify the close. The browser didn't confirm it."]
+    },
     "later": [
       "Fair enough. I'll ask again another time.",
       "No rush. I'll check back later."

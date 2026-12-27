@@ -115,6 +115,146 @@ async fn the_warden_asks_about_a_tab_and_closes_it_when_told_to() {
 }
 
 #[tokio::test]
+async fn a_check_in_closes_the_unique_replacement_and_records_the_original_choice() {
+    let replacement = Tab { id: 42, status: Some("unloaded".into()), discarded: Some(true), ..tab(1) };
+    let (response, sent) = answer_after_report(Some(vec![replacement]), true).await;
+    assert_eq!(response["closed"], true, "{response}");
+    assert_eq!(sent.unwrap()["tabs"][0]["id"], 42);
+}
+
+// The question sees tab 1. Only the answer asks the socket for a new report.
+async fn answer_after_report(report: Option<Vec<Tab>>, confirm: bool) -> (Value, Option<Value>) {
+    let st = state();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let mut hub = st.hub.lock().unwrap();
+        hub.attach("brave", tx);
+        hub.deliver_tabs("brave", vec![tab(1)]);
+    }
+    let (_, b) = send(st.clone(), "/warden/bubble", "GET", Value::Null).await;
+    assert_eq!(b["bubble"]["tab"]["browser"], "brave", "{b}");
+    // A matching URL in another browser never participates in resolution.
+    st.hub.lock().unwrap().reg.report("other", Transport::Poll, vec![tab(1)]);
+    let other = st.clone();
+    let worker = tokio::spawn(async move {
+        let msg: Value = serde_json::from_str(&rx.recv().await.unwrap()).unwrap();
+        assert_eq!(msg["action"], "get_tabs");
+        if let Some(tabs) = report {
+            other.hub.lock().unwrap().deliver_tabs("brave", tabs);
+        }
+        let raw = rx.recv().await?;
+        let sent: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(sent["action"], "close_safe");
+        let ids = if confirm { vec![sent["tabs"][0]["id"].as_i64().unwrap()] } else { vec![] };
+        other.hub.lock().unwrap().deliver_discard("brave", sent["requestId"].as_str().unwrap(), ids);
+        Some(sent)
+    });
+    let (status, response) = send(st.clone(), "/warden/answer", "POST",
+        json!({"id": b["bubble"]["id"], "choice": "close"})).await;
+    assert_eq!(status, 200);
+    st.hub.lock().unwrap().detach("brave");
+    (response, worker.await.unwrap())
+}
+
+#[tokio::test]
+async fn ambiguous_replacements_count_even_protected_copies() {
+    let copies = vec![Tab { id: 2, active: Some(true), ..tab(1) }, Tab { id: 3, ..tab(1) }];
+    let (response, sent) = answer_after_report(Some(copies), true).await;
+    assert!(sent.is_none());
+    assert!(response["reply"].as_str().unwrap().contains("more than one"), "{response}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_known_surviving_copy_is_never_the_replacement_even_on_a_repeated_choice() {
+    for repeat in [true, false] {
+        let st = state();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let original = tab(1);
+        let survivor = Tab { id: 2, ..original.clone() };
+        let target = Target { browser: "brave".into(), id: 1, url: original.url.clone() };
+        {
+            let mut hub = st.hub.lock().unwrap();
+            hub.attach("brave", tx);
+            hub.deliver_tabs("brave", vec![original.clone(), survivor.clone()]);
+            if !repeat { hub.deliver_tabs("brave", vec![survivor.clone()]); }
+        }
+        let other = st.clone();
+        let worker = tokio::spawn(async move {
+            let mut ids = vec![];
+            while let Some(raw) = rx.recv().await {
+                let msg: Value = serde_json::from_str(&raw).unwrap();
+                let mut hub = other.hub.lock().unwrap();
+                if msg["action"] == "get_tabs" {
+                    let mut tabs = vec![survivor.clone()];
+                    if repeat { tabs.push(original.clone()); }
+                    hub.deliver_tabs("brave", tabs);
+                } else {
+                    let id = msg["tabs"][0]["id"].as_i64().unwrap();
+                    ids.push(id);
+                    hub.deliver_discard("brave", msg["requestId"].as_str().unwrap(), vec![id]);
+                    hub.deliver_tabs("brave", vec![survivor.clone()]);
+                }
+            }
+            ids
+        });
+        let requested = if repeat { vec![target.clone(), target] } else { vec![target] };
+        st.close_safe(&requested, true).await;
+        st.hub.lock().unwrap().detach("brave");
+        let expected = if repeat { vec![1] } else { vec![] };
+        assert_eq!(worker.await.unwrap(), expected, "repeat={repeat}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn preflight_refusals_explain_why_no_command_was_sent() {
+    let cases = [
+        (Some(vec![tab(2), Tab { id: 3, url: format!("{}#other", tab(1).url), ..tab(1) }]), "gone"),
+        (Some(vec![Tab { url: tab(2).url, ..tab(1) }, Tab { id: 3, ..tab(1) }]), "changed"),
+        (Some(vec![Tab { active: Some(true), ..tab(1) }]), "active"),
+        (Some(vec![Tab { pinned: Some(true), ..tab(1) }]), "pinned"),
+        (Some(vec![Tab { audible: Some(true), ..tab(1) }]), "audio"),
+        (Some(vec![Tab { work_in_progress: true, ..tab(1) }]), "protected"),
+        (Some(vec![Tab { status: Some("loading".into()), ..tab(1) }]), "loading"),
+        (Some(vec![Tab { status: Some("pending".into()), ..tab(1) }]), "current state"),
+        (Some(vec![Tab { inactive_minutes: 1, ..tab(1) }]), "recent"),
+        (Some(vec![Tab { safe_close_supported: false, ..tab(1) }]), "extension"),
+        (None, "fresh"),
+    ];
+    let mut errors = Vec::new();
+    for (report, why) in cases {
+        let (response, sent) = answer_after_report(report, true).await;
+        assert!(sent.is_none(), "{why}");
+        let reply = response["reply"].as_str().unwrap();
+        if !reply.contains(why) || reply.contains("didn't confirm") {
+            errors.push(format!("expected {why}, got {reply}"));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    let (response, sent) = answer_after_report(Some(vec![tab(1)]), false).await;
+    assert!(sent.is_some());
+    assert!(response["reply"].as_str().unwrap().contains("didn't confirm"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_disconnected_socket_cannot_be_reported_as_an_unconfirmed_close() {
+    let st = state();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    st.hub.lock().unwrap().attach("brave", tx);
+    st.hub.lock().unwrap().deliver_tabs("brave", vec![tab(1)]);
+    let (_, b) = send(st.clone(), "/warden/bubble", "GET", Value::Null).await;
+    let other = st.clone();
+    let worker = tokio::spawn(async move {
+        rx.recv().await.unwrap();
+        drop(rx);
+        other.hub.lock().unwrap().deliver_tabs("brave", vec![tab(1)]);
+    });
+    let (_, response) = send(st, "/warden/answer", "POST",
+        json!({"id": b["bubble"]["id"], "choice": "close"})).await;
+    worker.await.unwrap();
+    assert!(response["reply"].as_str().unwrap().contains("connected"), "{response}");
+}
+
+#[tokio::test]
 async fn an_unconfirmed_close_is_not_reported_as_done() {
     let st = state();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

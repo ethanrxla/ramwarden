@@ -16,6 +16,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::tabs::{Command, Registry, Tab, Transport};
 
+mod close;
+pub use close::{CloseRefusal, RefusedClose};
+
 /// A polling browser needs time to wake before an analysis is meaningful.
 ///
 /// Firefox's extension is an event page the browser suspends; after a daemon
@@ -49,7 +52,6 @@ pub struct Hub {
     senders: HashMap<String, mpsc::UnboundedSender<String>>,
     tab_waiters: HashMap<String, Vec<oneshot::Sender<Vec<Tab>>>>,
     close_waiters: HashMap<String, oneshot::Sender<Vec<i64>>>,
-    discard_attempts: HashMap<crate::browser::Target, Instant>,
     discard_waiters: HashMap<String, (String, oneshot::Sender<Vec<i64>>)>,
 }
 
@@ -276,21 +278,19 @@ impl AppState {
         let mut decided: HashMap<crate::browser::Target, crate::browser::Row> = HashMap::new();
         {
             let mut hub = self.hub.lock().unwrap();
-            hub.discard_attempts.retain(|_, at| at.elapsed() < Duration::from_secs(90));
-            let available: Vec<_> = requested.iter().filter(|t| !hub.discard_attempts.contains_key(t)).cloned().collect();
-            let selected = crate::browser::select(&hub.reg, threshold, &available);
+            let selected = crate::browser::select(&hub.reg, threshold, requested);
             // The numbers behind each decision, kept to label its outcome later.
             for row in crate::browser::snapshot(&hub.reg, threshold) {
                 if selected.contains(&row.target) {
                     decided.insert(row.target.clone(), row);
                 }
             }
-            for target in &selected { hub.discard_attempts.insert(target.clone(), Instant::now()); }
             result.refused = requested.iter().filter(|t| !selected.contains(t)).cloned().collect();
             let mut groups: HashMap<String, Vec<crate::browser::Target>> = HashMap::new();
             for target in selected { groups.entry(target.browser.clone()).or_default().push(target); }
             for (browser, targets) in groups {
                 let request = uuid::Uuid::new_v4().to_string();
+                for target in &targets { hub.reg.start_discard(&browser, target.id, &request); }
                 let cmd = Command::discard(request.clone(), targets.clone(), threshold);
                 if hub.reg.is_socket(&browser) {
                     let (tx, rx) = oneshot::channel();
@@ -308,20 +308,22 @@ impl AppState {
             }
         }
         let replies = futures::future::join_all(waiters.into_iter().map(|(browser, request, targets, rx)| async move {
-            let ids = tokio::time::timeout(CLOSE_TIMEOUT,rx).await.ok().and_then(Result::ok).unwrap_or_default();
+            let ids = tokio::time::timeout(CLOSE_TIMEOUT,rx).await.ok().and_then(Result::ok);
             (browser,request,targets,ids)
         })).await;
         let mut hub = self.hub.lock().unwrap();
         let mut to_record: Vec<crate::browser::Row> = Vec::new();
         for (browser,request,targets,ids) in replies {
             hub.discard_waiters.remove(&request);
-            let confirmed: Vec<i64> = targets.iter().filter(|t|ids.contains(&t.id)).map(|t|t.id).collect();
-            hub.reg.mark_discarded(&browser,&confirmed);
             for target in targets {
-                if confirmed.contains(&target.id) {
+                let confirmed = ids.as_ref().is_some_and(|ids| ids.contains(&target.id));
+                if ids.is_some() { hub.reg.finish_discard(&browser, target.id, &request, confirmed); }
+                if confirmed {
                     if let Some(row) = decided.remove(&target) { to_record.push(row); }
                     result.confirmed.push(target);
-                } else { result.refused.push(target); }
+                } else {
+                    result.refused.push(target);
+                }
             }
         }
         drop(hub);
@@ -334,59 +336,6 @@ impl AppState {
         result
     }
 
-    /// Safe, identity-scoped close protocol. Older extensions cannot execute it.
-    pub async fn close_safe(&self, requested: &[crate::browser::Target], approved: bool) -> DiscardResult {
-        let requested_at = std::time::Instant::now();
-        self.request_all_tabs().await;
-        let rows = crate::tabreview::snapshot(self);
-        let tabs = self.tabs_config();
-        let auto = crate::browser::close_candidates(&rows, &tabs);
-        let mut result = DiscardResult::default();
-        for target in requested {
-            if !approved && self.voice.holds(&self.cfg.voice, target, std::time::Instant::now()) {
-                result.refused.push(target.clone()); continue;
-            }
-            // Approved closes (the review checklist) need only what a manual close
-            // needs; unattended ones must pass every automatic guard.
-            let valid = rows.iter().any(|r| &r.target==target
-                && if approved { r.closeable } else { r.auto_closeable }
-                && matches!(r.status,"candidate"|"unloaded"|"retained"|"browser page")
-                && (approved || auto.contains(target)));
-            if !valid { result.refused.push(target.clone()); continue; }
-            // The extension re-checks idle time with this figure, so it must be
-            // the floor the sweep used for this tab (a duplicate's may be shorter).
-            let unattended_minutes = rows.iter().find(|r| &r.target == target)
-                .map_or(tabs.close_idle_minutes(), |r| crate::browser::close_floor(r, &tabs));
-            // Never infer command support from discard support or files on disk:
-            // Chrome may still run the pre-update cached service worker.
-            if !rows.iter().any(|r| &r.target == target && r.safe_close_supported) {
-                tracing::warn!(browser = %target.browser, "safe close unavailable: reload the RamWarden browser extension");
-                result.extension_update_required.push(target.clone());
-                result.refused.push(target.clone()); continue;
-            }
-            let request=uuid::Uuid::new_v4().to_string();
-            let rx = {
-                let mut hub=self.hub.lock().unwrap();
-                // Polling delivery is deferred until it supports correlated close acknowledgements.
-                if !hub.reg.is_socket(&target.browser) || !hub.reg.reported_since(&target.browser,requested_at) {
-                    result.refused.push(target.clone()); continue;
-                }
-                let (tx,rx)=oneshot::channel();
-                hub.discard_waiters.insert(request.clone(),(target.browser.clone(),tx));
-                let message=serde_json::json!({"action":"close_safe","requestId":request,
-                    "tabs":[target],"approved":approved,"minInactiveMinutes":if approved {60} else {unattended_minutes},
-                    "expiresAt":ramwarden_core::history::unix_now()*1000+10000});
-                hub.send(&target.browser,&message);
-                rx
-            };
-            self.note_tab(&target.url,"requested");
-            let confirmed=matches!(tokio::time::timeout(CLOSE_TIMEOUT,rx).await,Ok(Ok(ids)) if ids.contains(&target.id));
-            self.hub.lock().unwrap().discard_waiters.remove(&request);
-            self.note_tab(&target.url,if confirmed {"confirmed"} else {"refused"});
-            if confirmed { result.confirmed.push(target.clone()); } else { result.refused.push(target.clone()); }
-        }
-        result
-    }
     pub fn note_tab(&self,url:&str,kind:&str) {
         if let Ok(h)=self.history.lock()
             && let Err(e)=h.tab_feedback(url,kind,ramwarden_core::history::unix_now() as i64)
@@ -660,4 +609,6 @@ pub struct DiscardResult {
     pub confirmed: Vec<crate::browser::Target>,
     pub queued: Vec<crate::browser::Target>,
     pub refused: Vec<crate::browser::Target>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub close_refusals: Vec<RefusedClose>,
 }

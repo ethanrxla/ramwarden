@@ -139,7 +139,7 @@ pub fn rank_at(browser: &str, tabs: &[Tab], threshold: i64, now_ms: f64) -> Vec<
                 ("protected", "page is loading")
             } else if t.work_in_progress || t.protected_until_ms > now_ms {
                 ("protected", "recent work or explicit keep/reopen feedback")
-            } else if t.discarded == Some(true) {
+            } else if t.unloaded() {
                 ("unloaded", "already unloaded")
             } else if keeper {
                 ("retained", "most recently used duplicate copy")
@@ -155,7 +155,7 @@ pub fn rank_at(browser: &str, tabs: &[Tab], threshold: i64, now_ms: f64) -> Vec<
             };
             let eligible = status == "candidate";
             let class = tabrank::classify(&t.url);
-            let mb = tabrank::est_mb(class);
+            let mb = if t.unloaded() { 0 } else { tabrank::est_mb(class) };
             let frec = tabrank::frecency(&t.activations, now_ms) + f64::from(t.negative_feedback.min(4));
             let related = tabrank::site_key(&t.url).is_some_and(|k| active_sites.contains(&k));
             // A work page keeps its return chance four times longer, so it is the
@@ -247,6 +247,7 @@ impl Row {
 
 pub fn snapshot(reg: &crate::tabs::Registry, threshold: i64) -> Vec<Row> {
     let mut rows = Vec::new();
+    let now = tokio::time::Instant::now();
     for browser in reg.socket_ids().into_iter().chain(reg.poll_ids()) {
         let mut ranked = rank(&browser, reg.tabs_for(&browser), threshold);
         if !reg.fresh(&browser) {
@@ -257,6 +258,16 @@ pub fn snapshot(reg: &crate::tabs::Registry, threshold: i64) -> Vec<Row> {
                 row.status = "stale";
                 row.reason = "waiting for a fresh browser report".into();
                 row.priority = 0;
+            }
+        } else {
+            // All callers take at most five. Skip a recent attempt before
+            // that cut, without changing the independent close policy.
+            for row in &mut ranked {
+                if row.eligible && reg.discard_delayed(&browser, row.target.id, now) {
+                    row.eligible = false;
+                    row.priority = 0;
+                    row.reason = "waiting to retry a previous unload attempt".into();
+                }
             }
         }
         rows.extend(ranked);
@@ -497,8 +508,7 @@ pub fn close_candidates(rows: &[Row], cfg: &ramwarden_core::config::Tabs) -> Vec
             let jev_keeps = r.p_model.is_some_and(|p| p >= JEV_KEEP);
             r.status == "browser page" && idle >= need
                 || matches!(r.status, "candidate" | "unloaded")
-                    && ((idle >= need && !jev_keeps)
-                        || (idle >= need && r.close_chance(cfg) < ceiling)
+                    && ((idle >= need && (!jev_keeps || r.close_chance(cfg) < ceiling))
                         || untouched.is_some_and(|u| r.inactive_minutes >= u)
                         || (r.duplicate && dup_idle.is_some_and(|d| idle >= d)))
         }).collect();
@@ -532,7 +542,7 @@ pub fn can_auto_close_at(tab: &Tab, now_ms: f64) -> bool {
             // An unloaded page holds no state, so a soft protection (a console,
             // an account page) lifts for it after the usual four hours. Hard
             // ones (dev servers, editors) never do.
-            || (tab.discarded == Some(true) && !tabpolicy::is_protected_for(&tab.url, tab.inactive_minutes)))
+            || (tab.unloaded() && !tabpolicy::is_protected_for(&tab.url, tab.inactive_minutes)))
 }
 
 pub fn can_close(tab: &Tab) -> bool {
@@ -768,6 +778,33 @@ mod manual_close_tests {
         let row = rows.iter().find(|r| r.target.id == 1).unwrap();
         assert_eq!(close_floor(row, &cfg), 240);
         assert!(row.inactive_minutes >= close_floor(row, &cfg));
+    }
+
+    #[test]
+    fn restored_unloaded_tabs_have_no_page_memory_but_keep_their_close_guards() {
+        // 0.3.6 buildTabReport for a restored page Brave never loaded.
+        let console: Tab = serde_json::from_value(serde_json::json!({
+            "id": 1, "url": "https://cloud.oracle.com/db/adb", "title": "Console",
+            "lastActiveMs": 1700000000000.25, "inactiveMinutes": 300,
+            "incognito": false, "active": false, "pinned": false, "audible": false,
+            "discarded": false, "autoDiscardable": true, "status": "unloaded",
+            "discardSupported": true, "safeCloseSupported": true, "activations": [],
+            "departures": [], "activityVersion": 1, "workInProgress": false,
+            "protectedUntilMs": 0, "negativeFeedback": 0
+        })).unwrap();
+        let mut article = console.clone();
+        article.id = 2;
+        article.url = "https://example.org/article".into();
+        let rows = rank_at("b", &[console, article], 30, 1700018000000.25);
+        let cfg = ramwarden_core::config::Tabs { keep_tabs: 0, ..Default::default() };
+        for r in &rows {
+            assert_eq!((r.status, r.eligible, r.est_mb), ("unloaded", false, 0));
+            assert!(r.closeable && r.auto_closeable);
+            assert_eq!(r.offerable_for_close(), !r.work);
+        }
+        assert_eq!(close_floor(&rows[0], &cfg), 240);
+        assert_eq!(close_candidates(&rows, &cfg), vec![rows[1].target.clone(), rows[0].target.clone()]);
+        assert_eq!(rank("b", &[idle(3, "https://example.org", 300, true)], 30)[0].est_mb, 0);
     }
 
     #[test]

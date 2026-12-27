@@ -10,8 +10,9 @@ explicit; Unload selected keeps tabs open and reloadable.
 ## Rust policy
 - Unknown safety metadata is ineligible (old extensions remain readable).
 - Protect active, pinned, audible, incognito, loading, browser-opted-out tabs,
-  internal/private-network pages and editors/login flows. Already discarded tabs
-  cannot be reclaimed again.
+  internal/private-network pages and editors/login flows. Either `discarded: true`
+  or `status: "unloaded"` means zero estimated page MB, including restored tabs
+  that have never loaded. Neither can be unloaded again or counted as a return.
 - Use bounded LRU priority: idle age increases priority; exact duplicate URLs
   within a browser increase it further, preserving the most recently used copy.
   Ignore fragments only, never query strings. Ordinary pages require twice the
@@ -21,6 +22,11 @@ explicit; Unload selected keeps tabs open and reloadable.
   tab IDs alone are ambiguous across browsers. Revalidate server-side and again
   in the extension immediately before discard, including URL and idle time.
 - Unsupported or stale state fails closed. No closing tabs as a discard fallback.
+- In both pressure and timed passes, exclude a proposed close from the unload
+  batch only in live mode. Skip extension refusals **before** taking five.
+  Retry after 60 minutes or a change in status, discarded flag, exact URL or
+  last-active timestamp, whichever comes first. Advancing idle minutes alone
+  do not reset this delay. These rules apply on Windows, Linux and macOS.
 - The automatic pressure ladder uses bounded discard in its existing tab rung,
   after cgroup reclaim and cold-page paging. Preserve pressure hysteresis and
   add a 30-second browser-batch cooldown. No model is required to save memory.
