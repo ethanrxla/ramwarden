@@ -330,7 +330,8 @@ impl Desktop {
 pub struct Tabs {
     /// Minutes between sweeps. 0 turns the sweep off.
     pub sweep_minutes: f64,
-    /// `off`, `review` (require approval), `dry-run` (log what would close) or `live`.
+    /// `live` (default) closes eligible idle tabs automatically. Use `review` to
+    /// require approval, `dry-run` to log what would close, or `off` to disable it.
     pub close: String,
     /// A tab must have been idle at least this long to be closed. Never below
     /// one hour (`Tabs::close_idle_minutes`), whatever the file says.
@@ -394,7 +395,7 @@ impl Default for Tabs {
     fn default() -> Self {
         Tabs {
             sweep_minutes: 5.0,
-            close: "dry-run".into(),
+            close: "live".into(),
             close_after_hours: 4.0,
             close_below_return: 0.3,
             close_duplicates_after_hours: 4.0,
@@ -1230,13 +1231,31 @@ port = 7823
 "#;
 
     #[test]
-    fn the_shipped_configs_keep_tab_closing_in_dry_run() {
-        for text in [include_str!("../../../ramwarden.toml"), include_str!("../../../packaging/macos/config.toml")] {
+    fn tab_closing_defaults_to_live() {
+        for text in ["", "[tabs]\nsweep_minutes = 10"] {
+            assert_eq!(parse(text).unwrap().tabs.close, "live");
+        }
+    }
+
+    #[test]
+    fn tab_closing_is_live_in_the_shipped_configs() {
+        for text in [
+            include_str!("../../../ramwarden.toml"),
+            include_str!("../../../packaging/macos/config.toml"),
+            include_str!("../../../packaging/windows/config.toml"),
+        ] {
             let c = parse(text).unwrap();
-            assert_eq!(c.tabs.close, "dry-run");
+            assert_eq!(c.tabs.close, "live");
             assert_eq!(c.tabs.sweep_minutes, 5.0);
         }
-        assert_eq!(parse("").unwrap().tabs.close, "dry-run", "closing is never live by default");
+    }
+
+    #[test]
+    fn tab_closing_respects_explicit_modes() {
+        for mode in ["dry-run", "review", "off"] {
+            let c = parse(&format!("[tabs]\nclose = \"{mode}\"")).unwrap();
+            assert_eq!(c.tabs.close, mode);
+        }
     }
 
     #[test]

@@ -6,6 +6,10 @@ accounts for it, reclaim in order of cost to the user, report only what actually
 happened, and undo everything reversible once pressure passes. The `:7823` API and
 the browser extension contract are unchanged.
 
+Windows follows the [shared browser policy](browser-memory.md). The installer
+ships `close = "live"` under `[tabs]`, so timed sweeps and pressure-triggered
+passes can close eligible idle tabs automatically.
+
 The target is **memory held by idle background applications and bloat**, not
 the "% used" figure. On a 32 GB machine an idle 31% is not harmful in itself.
 Standby cache is free memory, and RamWarden never purges it to make a number

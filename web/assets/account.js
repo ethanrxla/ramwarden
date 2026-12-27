@@ -150,7 +150,7 @@ class AccountPage {
       "section",
       { class: "panel", id: "extension" },
       h("h2", {}, "Add the browser helper"),
-      h("p", {}, "Lets your warden unload tabs you aren't using. It pairs with RamWarden on this computer by itself."),
+      h("p", {}, "The helper connects automatically to RamWarden on this computer. By default, RamWarden can unload or close eligible idle tabs. You can reopen closed pages from the helper."),
       action,
     );
   }

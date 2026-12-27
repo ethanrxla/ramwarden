@@ -7,6 +7,12 @@ for every recommendation. A rules-only analysis runs without a model. It states
 when no extension is connected or the extension needs updating. Selection is
 explicit; Unload selected keeps tabs open and reloadable.
 
+On Linux, macOS and Windows, `[tabs] close` defaults to `"live"` for both
+timed sweeps and pressure-triggered passes. Set it to `"review"` to require
+approval, `"dry-run"` to log what would close, or `"off"` to disable automatic
+closing. Live and dry-run use the same candidates after voice and recall
+holds. Live sends them through `close_safe` with `approved = false`.
+
 ## Rust policy
 - Unknown safety metadata is ineligible (old extensions remain readable).
 - Protect active, pinned, audible, incognito, loading, browser-opted-out tabs,
@@ -24,17 +30,19 @@ explicit; Unload selected keeps tabs open and reloadable.
 - The automatic pressure ladder uses bounded discard in its existing tab rung,
   after cgroup reclaim and cold-page paging. Preserve pressure hysteresis and
   add a 30-second browser-batch cooldown. No model is required to save memory.
-- A timed sweep (`[tabs] sweep_minutes`) runs the same bounded unload at any
-  pressure, so a machine with spare RAM still releases idle tabs. It may also
-  close tabs, the one exception to "keep tabs open": only rows that passed every
-  unload guard or were already unloaded, a work page only once it is
-  unloaded (see tab-feedback.md), and one of:
-  **unused** (active idle at least its bar, unless Jev's own estimate is 0.8
-  or more); past its bar with a return chance below `close_below_return`;
-  untouched by the wall clock for `close_untouched_after_hours` (default 24);
-  or an older copy of an open page idle `close_duplicates_after_hours`. At
-  most `max_close_per_sweep` (default 25) per sweep. The owner's rule
-  (2026-11-19): with 50 tabs open and 45 unused, 45 close. Idle here is
+- A timed sweep (`[tabs] sweep_minutes`) runs the same release pass at any
+  pressure, so a machine with spare RAM still releases idle tabs. Both
+  passes require `can_auto_close_at` for unattended closing. Disposable
+  browser settings pages qualify after their idle bar. Web pages must pass
+  the unload guards or already be unloaded. Work pages must already be
+  unloaded (see [tab feedback](tab-feedback.md)). A web page must also be
+  **unused** (active idle at least its bar, unless Jev's own estimate is
+  0.8 or more), past its bar with a return chance below `close_below_return`,
+  untouched by the wall clock for `close_untouched_after_hours` (default 24),
+  or an older copy of an open page idle for `close_duplicates_after_hours`.
+  Each pass closes at most `max_close_per_sweep` tabs (default 25).
+  The owner's rule (2026-11-19) is that with 50 tabs open and 45 unused,
+  45 close over successive passes. Idle here is
   **active idle** (`closetune::ActivityClock`): the browsing done in other
   tabs since this one was last used, from the union of every tab's last 24
   activations, with each gap counted up to 10 minutes. So the tabs of the last
@@ -49,10 +57,10 @@ explicit; Unload selected keeps tabs open and reloadable.
   bar and work pages the full 4x. Ordinary pages are taken before work pages. The extension's wall-clock recheck uses the lowest bar the tab could
   have cleared, never under an hour; active idle is never more than
   wall-clock idle, so the two always agree. The return chance on the user's
-  time scale (`tabrank::at_pace`) is kept as a second way past the bar. `close` is `off`, `review`, `dry-run`
-  (default: log only) or `live`. The extension rechecks each tab live with the
-  same idle floor before closing, answers every close command, and saves closed
-  URLs to a reopen list in the popup. A tab budget (`keep_tabs`, default 6)
+  time scale (`tabrank::at_pace`) is kept as a second way past the bar.
+  The extension rechecks each tab against the same idle floor before
+  closing, answers every close command, and saves closed URLs to a reopen
+  list in the popup. A tab budget (`keep_tabs`, default 6)
   keeps the most recently used tabs per browser open; it never closes a tab on
   its own. A tab Chrome has unloaded reports status `unloaded`; it counts as
   settled like `complete`, so an unloaded tab can still be closed. Only a page
@@ -86,6 +94,8 @@ explicit; Unload selected keeps tabs open and reloadable.
   queued, never labelled reclaimed. No per-tab bytes are estimated from RSS.
 
 ## Verification
+Config tests cover omitted settings, the three shipped configurations and
+explicit choices of `dry-run`, `review` and `off`.
 Rust policy tests: hard guards, legacy metadata, thresholds, ranking, duplicate
 keepers, ID collisions, bounded batches, URL mismatch. Hub tests: correlation,
 wrong-browser replies, timeout/refusal. HTTP route tests: analysis and actual
@@ -103,4 +113,4 @@ requested bytes are not guaranteed freed bytes:
 https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
 URL protection and browser autoDiscardable are conservative signals, not a
 universal unsaved-form detector. No content-script access or new host permissions
-are added. Keep any important unrecognised form pinned or unselected.
+are added. Pin important forms to protect them from automatic cleanup.

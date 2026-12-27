@@ -118,7 +118,7 @@ decision is wrong:
 |---|---|---|---|
 | `some avg10 > 2%` | reclaim | kernel pages cold memory to zram | a few page faults |
 | `> 5%` | page-out | targeted `process_madvise`, soft cap | a few page faults |
-| `> 10%` | tabs | unload eligible idle browser tabs, at most five per batch | reload on activation |
+| `> 10%` | tabs | unload up to five idle tabs and close eligible tabs by default | reload unloaded tabs on activation or reopen closed tabs from the extension |
 | `> 15%` | suspend | `SIGSTOP` idle watchlisted apps | app looks frozen until resumed |
 | `full > 25%` or < 500 MB free | kill | `SIGTERM` then `SIGKILL` | **unsaved work is gone** |
 
@@ -220,6 +220,15 @@ The RAM column's tooltip shows how far a naive RSS reading would have been out.
 
 ### Browser tabs
 
+With the extension connected, RamWarden **closes eligible idle tabs by
+default** on Linux, macOS and Windows. It checks every five minutes and
+under memory pressure. You can reopen closed pages from the extension popup.
+
+To change this, set `close` under `[tabs]` in your config. The default is
+`"live"`. Use `"review"` to approve closures, `"dry-run"` to log what would
+close, or `"off"` to disable automatic closing. An explicit setting takes
+precedence over the default.
+
 Open **Browser tabs · suggested cleanup** near the bottom of the compact window.
 **Refresh** updates the recommendations. Rows show the title, idle time and
 status; hover for the full URL, browser identity and protection reason. Select candidates and click
@@ -230,11 +239,9 @@ separately, and no unmeasured per-tab RAM savings are claimed.
 The Rust policy ranks older background tabs first and gives older duplicate
 URLs priority while retaining the most recently used copy. Active, pinned,
 audible, private, loading, opted-out and known editor tabs are protected.
-Unknown form state is not detectable without additional page access: pin an
-important form or leave it unselected. The automatic pressure ladder uses the
-same policy after kernel reclaim/page-out, with a 30-second batch cooldown and
-a 90-second retry guard for each target. This is a conservative policy, not a
-claim of optimal eviction for every workload.
+RamWarden may miss an unsaved form, so pin important tabs. The pressure
+ladder uses the same policy after kernel reclaim/page-out, with a 30-second
+batch cooldown and a 90-second retry guard for each unload target.
 
 Requires the **0.2.1 extension** for safety metadata and discard commands. Build
 with `bash scripts/build-ext.sh`; load/reload `build/chrome` in Chrome/Brave or
