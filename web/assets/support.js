@@ -93,7 +93,7 @@ export class SupportChat {
       h("button", { type: "submit", class: "button" }, "Open a ticket"),
     );
     this.input = h("input", { type: "text", name: "message", maxlength: "2000", placeholder: "Ask your warden", autocomplete: "off", "aria-label": "Your question" });
-    const form = h(
+    const form = this.chatForm = h(
       "form",
       { class: "chat-form", onsubmit: (e) => (e.preventDefault(), this.send({ message: this.input.value })) },
       this.input,
@@ -117,6 +117,36 @@ export class SupportChat {
       h("p", { class: "chat-note" }, "Chats are kept for 30 days so the team can help. ", h("a", { href: "privacy.html" }, "Privacy")),
     );
     document.body.append(this.panel);
+  }
+
+  // The API issues independent, one-use tokens. Never copy field text.
+  refreshWatch(tokens) {
+    try {
+      for (const [kind, form] of [["chat", this.chatForm], ["ticket", this.ticketBox]]) {
+        this[kind + "Trap"]?.remove();
+        this[kind + "Trap"] = null;
+        if (typeof tokens?.[kind] !== "string") continue;
+        const field = h("input", {
+          type: "text", name: "entry_marker", hidden: true, inert: true,
+          tabindex: "-1", "aria-hidden": "true", autocomplete: "off",
+          "data-1p-ignore": "true", "data-lpignore": "true", "data-bwignore": "true",
+        });
+        field.defaultValue = "";
+        form.append(field);
+        this[kind + "Trap"] = field;
+        field.dataset.token = tokens[kind];
+      }
+    } catch { /* Observation must never interrupt support. */ }
+  }
+
+  takeWatch(kind) {
+    const field = this[kind + "Trap"];
+    if (!field) return undefined;
+    const token = field.dataset.token;
+    delete field.dataset.token;
+    const filled = field.value.length > 0;
+    field.value = "";
+    return { token, filled };
   }
 
   toggle() {
@@ -146,6 +176,7 @@ export class SupportChat {
     this.log.querySelector(".chat-msg.error")?.remove();
     try {
       const r = await this.api.supportHistory({ conversation: this.conversation, warden: this.warden });
+      this.refreshWatch(r.watch);
       if (!r.live) this.conversation = null;
       this.say("warden", r.greeting);
       for (const m of r.thread?.messages || []) this.say(m.from, m.text);
@@ -186,7 +217,8 @@ export class SupportChat {
     const typing = h("li", { class: "chat-msg from-warden typing" }, h("p", {}, "…"));
     this.log.append(typing);
     try {
-      const r = await this.api.supportChat({ conversation: this.conversation, warden: this.warden, message: text || null, topic: topic || null });
+      const r = await this.api.supportChat({ conversation: this.conversation, warden: this.warden, message: text || null, topic: topic || null, watch: this.takeWatch("chat") });
+      this.refreshWatch(r.watch);
       if (r.conversation) this.conversation = r.conversation;
       typing.remove();
       this.say("warden", r.reply.text);
@@ -208,7 +240,7 @@ export class SupportChat {
     if (this.busy || !this.conversation) return;
     this.busy = true;
     try {
-      const r = await this.api.supportTicket({ conversation: this.conversation, email: this.email.value.trim() });
+      const r = await this.api.supportTicket({ conversation: this.conversation, email: this.email.value.trim(), watch: this.takeWatch("ticket") });
       this.ticket = r.ticket;
       this.ticketBox.hidden = true;
       this.say("warden", r.reply.text);

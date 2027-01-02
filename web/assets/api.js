@@ -142,11 +142,11 @@ export class Api {
     return this.request("POST", "/v1/support/history", { conversation: conversation ?? null, warden });
   }
   // Either `message` (typed) or `topic` (a chip's topic id).
-  supportChat({ conversation, warden, message, topic }) {
-    return this.request("POST", "/v1/support/chat", { conversation: conversation ?? null, warden, message: message ?? null, topic: topic ?? null });
+  supportChat({ conversation, warden, message, topic, watch }) {
+    return this.request("POST", "/v1/support/chat", { conversation: conversation ?? null, warden, message: message ?? null, topic: topic ?? null, watch });
   }
-  supportTicket({ conversation, email }) {
-    return this.request("POST", "/v1/support/ticket", { conversation, email: email || null });
+  supportTicket({ conversation, email, watch }) {
+    return this.request("POST", "/v1/support/ticket", { conversation, email: email || null, watch });
   }
   supportTickets() {
     return this.request("GET", "/v1/support/tickets");
