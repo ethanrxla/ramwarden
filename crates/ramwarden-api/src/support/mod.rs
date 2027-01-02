@@ -37,6 +37,7 @@
 
 pub mod kb;
 pub mod triage;
+mod watch;
 
 use std::sync::Arc;
 
@@ -204,17 +205,19 @@ async fn history(State(state): State<Arc<AppState>>, Json(b): Json<HistoryBody>)
         Some(raw) => c.store.conversation(raw, now).await.map_err(storage)?,
         None => None,
     };
-    Ok(Json(json!({
+    Ok(Json(watch::with_tokens(json!({
         "greeting": kb::greeting(w),
         "chips": chips(kb::starters(w)),
         "live": thread.is_some(),
         "thread": thread.as_ref().map(thread_json),
-    }))
+    })))
     .into_response())
 }
 
 #[derive(Deserialize)]
 struct ChatBody {
+    #[serde(default)]
+    watch: Value,
     #[serde(default)]
     conversation: Option<String>,
     #[serde(default)]
@@ -245,6 +248,9 @@ async fn chat(
     Json(b): Json<ChatBody>,
 ) -> Reply {
     let c = accounts::cloud(&state)?;
+    if let Some(w) = watch::configured() {
+        w.observe(&headers, &b.watch, "/v1/support/chat");
+    }
     let now = (state.now)();
     let w = warden(b.warden.as_deref());
 
@@ -330,7 +336,7 @@ async fn chat(
         .await
         .map_err(storage)?;
     let next = topic.map_or(&[][..], |k| k.next);
-    Ok(Json(json!({
+    Ok(Json(watch::with_tokens(json!({
         "conversation": fresh.then_some(&secret),
         "reply": {
             "text": answer,
@@ -339,12 +345,14 @@ async fn chat(
             "offer_ticket": offer_ticket && conv.as_ref().is_none_or(|c| c.ticket.is_none()),
         },
         "ticket": conv.as_ref().and_then(|c| c.ticket.as_ref()).map(ticket_json),
-    }))
+    })))
     .into_response())
 }
 
 #[derive(Deserialize)]
 struct TicketBody {
+    #[serde(default)]
+    watch: Value,
     conversation: String,
     #[serde(default)]
     email: Option<String>,
@@ -360,6 +368,9 @@ async fn open_ticket(
     Json(b): Json<TicketBody>,
 ) -> Reply {
     let c = accounts::cloud(&state)?;
+    if let Some(w) = watch::configured() {
+        w.observe(&headers, &b.watch, "/v1/support/ticket");
+    }
     let now = (state.now)();
     let gone = || {
         error(

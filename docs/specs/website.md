@@ -249,3 +249,37 @@ computer plan. Lite and disconnected states offer website email/wallet/GitHub
 sign-in and explain the existing `ramwarden login` device-link step. No identity
 tokens or payment approvals are copied into extension storage. A refresh control
 rechecks after device linking. Security alerts include source evidence summaries.
+
+### Optional support form monitoring
+
+The RamWarden and ThreatWarden landing pages share the same public chat
+and ticket forms. Only those two POSTs are observed. History supplies
+tokens but sends no observation. Topic buttons use the chat endpoint too.
+
+Leave both API settings unset to keep monitoring off. After privacy review
+and confirmation that the ingress overwrites X-Real-IP, set
+RAMWARDEN_XYNPRIZE_SITE_ID (site UUID) and RAMWARDEN_XYNPRIZE_FORM_SECRET
+(the site's server-only form secret) on the API and restart it. Remove them
+and restart to disable. Never put the secret in the static site.
+
+The Rust API implements the TypeScript SDK's v1 token and verify protocol.
+When enabled, history and chat responses include optional watch.chat and
+watch.ticket tokens. Each support POST can carry an extra watch object with
+token and filled (boolean). The hidden entry_marker value stays in the
+browser. Verification sends only a signed token (or an invalid marker),
+a filled/empty marker, IP, bounded user agent and fixed endpoint path.
+No chat text, ticket details, conversation key, account, cookie or URL
+parameters are forwarded. No result affects support.
+
+Verification is best effort. A missing or malformed X-Real-IP skips it.
+Each API process allows 16 in flight, with an 800 ms timeout, no redirects,
+queue or retries. Old clients and submissions before history loads may
+appear as missing tokens. Fast replies can trigger timing alerts.
+
+The other public forms stay outside monitoring. Email sign-in and first
+registration use /v1/auth/email/start and /v1/auth/email/verify, shared
+with account linking, checkout and device sign-in. Device codes use
+GET /v1/device/lookup and POST /v1/device/approve. GitHub start and poll
+use /v1/auth/github/start and /v1/auth/github/poll, with approval on
+GitHub. Wallet, licence, checkout and payment flows are excluded. There
+is no separate contact or registration form.
